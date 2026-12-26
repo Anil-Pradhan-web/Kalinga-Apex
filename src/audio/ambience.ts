@@ -47,7 +47,7 @@ export class ZoneAmbienceSynth {
         this.bedFilter.frequency.setTargetAtTime(480, timeSec, 0.4);
         this.bedFilter.Q.setTargetAtTime(0.55, timeSec, 0.4);
         this.bedGain.gain.setTargetAtTime(volume * 0.14, timeSec, 0.35);
-        this.surfLfoGain.gain.setTargetAtTime(volume * 0.07, timeSec, 0.35);
+        this.surfLfoGain.gain.setTargetAtTime(volume * 0.05, timeSec, 0.35);
         break;
       case 'hirakud':
         // Roaring misty spillway roar

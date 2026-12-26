@@ -267,6 +267,7 @@ function toggleExplore(): void {
     onFoot = false;
     activeLookPointerId = null;
     explorer.hide();
+    inputController.setExplorerMode(false, false);
     cameraRig.snapNextFrame();
     return;
   }
@@ -283,6 +284,7 @@ function toggleExplore(): void {
   const sm = track.getSample(vehicle.s);
   explorer.setAccentColor(activeSpec.accentHex);
   explorer.spawnOutsideCar(vehicle.s, vehicle.d, vehicle.yawRel, activeSpec.widthM * 0.5, sm.halfWidth);
+  inputController.setExplorerMode(true, true);
   cameraRig.snapNextFrame();
 }
 function toggleMute(): void {
@@ -497,6 +499,7 @@ function startMode(mode: GameModeId, zoneId: ZoneId): void {
   onFoot = false;
   activeLookPointerId = null;
   explorer.hide();
+  inputController.setExplorerMode(false, false);
 
   aiRivals.spawn(CAR_CATALOG, activeBaseSpec.id, runStartS, meta.hasAiRivals);
   totalRacers = meta.hasAiRivals ? aiRivals.getActiveCount() + 1 : 1;
@@ -528,6 +531,7 @@ function returnToTitle(): void {
   onFoot = false;
   activeLookPointerId = null;
   explorer.hide();
+  inputController.setExplorerMode(false, false);
   aiRivals.clear();
   trafficPool.reset(0, track, 0);
   ghostMesh.visible = false;
@@ -771,10 +775,9 @@ const loop = new FixedTimestepLoop(
 
       if (phase === 'racing') {
         if (onFoot) {
-          const forwardIn = input.throttle - input.brake;
-          const sideIn = input.steer;
+          const exIn = inputController.readExplorerInput();
           const orbitTurn = (inputController.isKeyHeld('KeyE') ? 1 : 0) - (inputController.isKeyHeld('KeyQ') ? 1 : 0);
-          explorer.update(fixedDt, forwardIn, sideIn, input.drift, orbitTurn, track, elapsedSec);
+          explorer.update(fixedDt, exIn.forward, exIn.side, exIn.sprint, orbitTurn, track, elapsedSec);
           const sm = track.getSample(explorer.state.s);
           if (sm.zone.id !== lastAnnouncedZoneId) {
             lastAnnouncedZoneId = sm.zone.id;
@@ -1014,6 +1017,9 @@ const loop = new FixedTimestepLoop(
             ? getTimeTrialMedals(currentBoundary.zone.id, currentBoundary.endS - currentBoundary.startS).goldSec
             : null;
         const canEnter = onFoot && Math.hypot(explorer.state.s - vehicle.s, explorer.state.d - vehicle.d) <= 5.2;
+        if (onFoot) {
+          inputController.setExplorerMode(true, canEnter);
+        }
         const activeHint = performance.now() < exploreHintUntil ? exploreHint : null;
         hud.update(vehicle, activeSpec, settings.assists.transmission, track, {
           mode: activeMode,
@@ -1071,8 +1077,15 @@ const handleVisibilityChange = (): void => {
     }
   } else {
     loop.start();
+    audioRig.resume();
   }
 };
+
+const unlockAudioGlobal = (): void => {
+  audioRig.unlock(settings.audio, settings.activeCarId);
+};
+window.addEventListener('pointerdown', unlockAudioGlobal, { passive: true });
+window.addEventListener('touchend', unlockAudioGlobal, { passive: true });
 
 window.addEventListener('resize', handleResize);
 document.addEventListener('visibilitychange', handleVisibilityChange);

@@ -223,7 +223,8 @@ export class ExplorerCharacter {
     if (moveMag > 0.05) {
       const fNorm = forwardInput / moveMag;
       const sNorm = sideInput / moveMag;
-      const targetYaw = this.state.camYawOffset + Math.atan2(sNorm, fNorm);
+      // Camera sits at (+sin(camYaw), h, +cos(camYaw)), so its forward direction is yaw = -camYawOffset.
+      const targetYaw = -this.state.camYawOffset + Math.atan2(sNorm, fNorm);
       let diff = ((targetYaw - this.state.headingYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
       turnDiff = diff;
       this.state.headingYaw += diff * (1 - Math.exp(-11.0 * dt));

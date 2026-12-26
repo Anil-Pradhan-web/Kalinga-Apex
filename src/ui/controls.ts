@@ -32,6 +32,11 @@ export class InputController {
 
   private touchContainer: HTMLElement | null = null;
   private wheelRing: HTMLElement | null = null;
+  private enterBtn: HTMLButtonElement | null = null;
+  private explorerMode = false;
+  private joyX = 0;
+  private joyY = 0;
+  private joyRun = false;
   private readonly isDesktopMouse: boolean;
   private showTouchOnDesktop = false;
 
@@ -84,6 +89,40 @@ export class InputController {
     this.touchContainer.classList.toggle('hidden', !allow);
   }
 
+  setExplorerMode(active: boolean, canEnterCar: boolean): void {
+    if (this.explorerMode !== active) {
+      this.explorerMode = active;
+      this.joyX = 0;
+      this.joyY = 0;
+      this.joyRun = false;
+      this.touchState.left = false;
+      this.touchState.right = false;
+      this.touchState.gas = false;
+      this.touchState.brake = false;
+      this.touchState.drift = false;
+      this.touchState.nitro = false;
+      this.touchState.wheelSteer = 0;
+      this.renderTouchControls();
+    }
+    if (this.enterBtn) {
+      this.enterBtn.classList.toggle('ready', canEnterCar);
+      this.enterBtn.disabled = !canEnterCar;
+    }
+  }
+
+  readExplorerInput(): { forward: number; side: number; sprint: boolean } {
+    const keyFwd = (this.keys.has('ArrowUp') || this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('ArrowDown') || this.keys.has('KeyS') ? 1 : 0);
+    const keySide = (this.keys.has('ArrowRight') || this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('ArrowLeft') || this.keys.has('KeyA') ? 1 : 0);
+    const keySprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const forward = Math.abs(this.joyY) > 0.08 ? this.joyY : keyFwd;
+    const side = Math.abs(this.joyX) > 0.08 ? this.joyX : keySide;
+    return {
+      forward: clamp(forward, -1, 1),
+      side: clamp(side, -1, 1),
+      sprint: keySprint || this.joyRun,
+    };
+  }
+
   readInput(): ControlInput {
     const keyLeft = this.keys.has('ArrowLeft') || this.keys.has('KeyA');
     const keyRight = this.keys.has('ArrowRight') || this.keys.has('KeyD');
@@ -131,6 +170,12 @@ export class InputController {
     if (!this.touchContainer) return;
     this.touchContainer.innerHTML = '';
     this.wheelRing = null;
+    this.enterBtn = null;
+
+    if (this.explorerMode) {
+      this.renderExplorerControls();
+      return;
+    }
 
     const leftZone = document.createElement('div');
     leftZone.className = 'touch-left';
@@ -194,6 +239,117 @@ export class InputController {
     rightZone.appendChild(this.makeHoldButton('NOS', 'touch-btn nitro', 'nitro'));
     rightZone.appendChild(this.makeHoldButton('GAS', 'touch-btn gas', 'gas'));
 
+    this.touchContainer.appendChild(leftZone);
+    this.touchContainer.appendChild(rightZone);
+  }
+
+  private renderExplorerControls(): void {
+    if (!this.touchContainer) return;
+
+    const leftZone = document.createElement('div');
+    leftZone.className = 'touch-left';
+
+    const joyBase = document.createElement('div');
+    joyBase.className = 'explorer-joy-base interactive';
+    joyBase.setAttribute('aria-label', 'Walk joystick');
+    const joyKnob = document.createElement('div');
+    joyKnob.className = 'explorer-joy-knob';
+    joyBase.appendChild(joyKnob);
+
+    let joyPointerId: number | null = null;
+    let centerX = 0;
+    let centerY = 0;
+    const maxRadius = 42;
+
+    const updateStick = (clientX: number, clientY: number): void => {
+      const dx = clientX - centerX;
+      const dy = clientY - centerY;
+      const dist = Math.hypot(dx, dy);
+      const scale = dist > maxRadius ? maxRadius / dist : 1;
+      const clampedX = dx * scale;
+      const clampedY = dy * scale;
+      joyKnob.style.transform = `translate(${clampedX}px, ${clampedY}px)`;
+      this.joyX = clampedX / maxRadius;
+      this.joyY = -clampedY / maxRadius;
+    };
+
+    const releaseStick = (e?: PointerEvent): void => {
+      if (e && joyPointerId !== null && e.pointerId !== joyPointerId) return;
+      joyPointerId = null;
+      this.joyX = 0;
+      this.joyY = 0;
+      joyKnob.style.transform = 'translate(0px, 0px)';
+      joyBase.classList.remove('active');
+    };
+
+    joyBase.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onAnyGesture();
+      const rect = joyBase.getBoundingClientRect();
+      centerX = rect.left + rect.width * 0.5;
+      centerY = rect.top + rect.height * 0.5;
+      joyPointerId = e.pointerId;
+      joyBase.classList.add('active');
+      try {
+        joyBase.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic pointer events without an active pointer ID do not support capture.
+      }
+      updateStick(e.clientX, e.clientY);
+    });
+    joyBase.addEventListener('pointermove', (e) => {
+      if (joyPointerId === e.pointerId) {
+        e.preventDefault();
+        updateStick(e.clientX, e.clientY);
+      }
+    });
+    joyBase.addEventListener('pointerup', releaseStick);
+    joyBase.addEventListener('pointercancel', releaseStick);
+    joyBase.addEventListener('lostpointercapture', releaseStick);
+    leftZone.appendChild(joyBase);
+
+    const rightZone = document.createElement('div');
+    rightZone.className = 'touch-right explorer-actions';
+
+    const runBtn = document.createElement('button');
+    runBtn.type = 'button';
+    runBtn.className = 'touch-btn drift interactive';
+    runBtn.textContent = 'RUN';
+    runBtn.setAttribute('aria-label', 'Sprint');
+    const setRun = (down: boolean): void => {
+      this.joyRun = down;
+      runBtn.classList.toggle('pressed', down);
+    };
+    runBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onAnyGesture();
+      try {
+        runBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic pointer events without an active pointer ID do not support capture.
+      }
+      setRun(true);
+    });
+    runBtn.addEventListener('pointerup', () => setRun(false));
+    runBtn.addEventListener('pointercancel', () => setRun(false));
+    runBtn.addEventListener('lostpointercapture', () => setRun(false));
+
+    const enterBtn = document.createElement('button');
+    enterBtn.type = 'button';
+    enterBtn.className = 'touch-btn explorer-enter-btn interactive';
+    enterBtn.textContent = 'ENTER';
+    enterBtn.setAttribute('aria-label', 'Enter car');
+    enterBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onAnyGesture();
+      this.callbacks.onToggleExplore();
+    });
+    this.enterBtn = enterBtn;
+
+    rightZone.appendChild(runBtn);
+    rightZone.appendChild(enterBtn);
     this.touchContainer.appendChild(leftZone);
     this.touchContainer.appendChild(rightZone);
   }
@@ -304,6 +460,9 @@ export class InputController {
     this.touchState.drift = false;
     this.touchState.nitro = false;
     this.touchState.wheelSteer = 0;
+    this.joyX = 0;
+    this.joyY = 0;
+    this.joyRun = false;
   };
 
   dispose(): void {

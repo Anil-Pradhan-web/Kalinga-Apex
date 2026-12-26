@@ -71,9 +71,7 @@ export class EngineAudioRig {
 
   unlock(settings: AudioMixerSettings, activeCarId?: string): void {
     if (this.unlocked && this.ctx) {
-      if (this.ctx.state === 'suspended') {
-        this.ctx.resume().catch(() => undefined);
-      }
+      this.resume();
       this.applyMixer(settings);
       if (activeCarId) this.ensureSamplePack(activeCarId);
       return;
@@ -84,12 +82,33 @@ export class EngineAudioRig {
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
-    const ctx = new AudioCtx();
+    // 'playback' buffer sizing prevents choppy audio underruns alongside WebGL on Android WebView.
+    let ctx: AudioContext;
+    try {
+      ctx = new AudioCtx({ latencyHint: 'playback' });
+    } catch {
+      ctx = new AudioCtx();
+    }
     this.ctx = ctx;
 
+    const mobileSafeHp = ctx.createBiquadFilter();
+    mobileSafeHp.type = 'highpass';
+    mobileSafeHp.frequency.setValueAtTime(72, ctx.currentTime);
+    mobileSafeHp.Q.setValueAtTime(0.7, ctx.currentTime);
+
+    // Brickwall-style soft limiter stops tiny phone speakers from crackling at peak sums.
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.setValueAtTime(-8, ctx.currentTime);
+    limiter.knee.setValueAtTime(14, ctx.currentTime);
+    limiter.ratio.setValueAtTime(10, ctx.currentTime);
+    limiter.attack.setValueAtTime(0.004, ctx.currentTime);
+    limiter.release.setValueAtTime(0.12, ctx.currentTime);
+    mobileSafeHp.connect(limiter);
+    limiter.connect(ctx.destination);
+
     const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(settings.muted ? 0 : settings.master * 0.52, ctx.currentTime);
-    masterGain.connect(ctx.destination);
+    masterGain.gain.setValueAtTime(settings.muted ? 0 : settings.master * 0.62, ctx.currentTime);
+    masterGain.connect(mobileSafeHp);
     this.masterGain = masterGain;
 
     const dryGain = ctx.createGain();
@@ -145,22 +164,23 @@ export class EngineAudioRig {
 
     const exhaustGrowlEq = ctx.createBiquadFilter();
     exhaustGrowlEq.type = 'peaking';
-    exhaustGrowlEq.frequency.setValueAtTime(320, ctx.currentTime);
-    exhaustGrowlEq.Q.setValueAtTime(1.15, ctx.currentTime);
-    exhaustGrowlEq.gain.setValueAtTime(3.6, ctx.currentTime);
+    exhaustGrowlEq.frequency.setValueAtTime(420, ctx.currentTime);
+    exhaustGrowlEq.Q.setValueAtTime(1.1, ctx.currentTime);
+    exhaustGrowlEq.gain.setValueAtTime(4.6, ctx.currentTime);
     exhaustGrowlEq.connect(rpmLowpassA);
     this.exhaustGrowlEq = exhaustGrowlEq;
 
     const chestThumpEq = ctx.createBiquadFilter();
     chestThumpEq.type = 'peaking';
-    chestThumpEq.frequency.setValueAtTime(112, ctx.currentTime);
-    chestThumpEq.Q.setValueAtTime(0.9, ctx.currentTime);
-    chestThumpEq.gain.setValueAtTime(5.2, ctx.currentTime);
+    chestThumpEq.frequency.setValueAtTime(140, ctx.currentTime);
+    chestThumpEq.Q.setValueAtTime(0.95, ctx.currentTime);
+    chestThumpEq.gain.setValueAtTime(2.2, ctx.currentTime);
     chestThumpEq.connect(exhaustGrowlEq);
 
     const shaper = ctx.createWaveShaper();
     shaper.curve = this.createWarmTubeCurve(256);
-    shaper.oversample = '2x';
+    // Avoid 2x oversample CPU overhead that causes crackle on mid-range Android WebView.
+    shaper.oversample = 'none';
     shaper.connect(chestThumpEq);
 
     const oscFiring = ctx.createOscillator();
@@ -269,7 +289,7 @@ export class EngineAudioRig {
   applyMixer(settings: AudioMixerSettings): void {
     if (!this.ctx || !this.masterGain || !this.sfxGain || !this.ambienceGain) return;
     const t = this.ctx.currentTime;
-    this.masterGain.gain.setTargetAtTime(settings.muted ? 0 : settings.master * 0.52, t, 0.045);
+    this.masterGain.gain.setTargetAtTime(settings.muted ? 0 : settings.master * 0.62, t, 0.045);
     this.sfxGain.gain.setTargetAtTime(settings.sfx, t, 0.045);
     this.ambienceGain.gain.setTargetAtTime(settings.ambience, t, 0.08);
   }
@@ -415,8 +435,8 @@ export class EngineAudioRig {
       this.gainFiring?.gain.setTargetAtTime((lerp(0.36, 0.56, rpmFrac) * (0.72 + 0.28 * load) + hybridLift) * synthScale, t, 0.04);
       this.gainHarmonic?.gain.setTargetAtTime(lerp(0.11, 0.32, rpmFrac) * (0.55 + 0.45 * load) * synthScale, t, 0.04);
 
-      this.jitterPitchGain?.gain.setTargetAtTime(lerp(profile.jitterCentsIdle, 8, rpmFrac), t, 0.06);
-      this.jitterAmpGain?.gain.setTargetAtTime(lerp(0.2, 0.07, rpmFrac), t, 0.06);
+      this.jitterPitchGain?.gain.setTargetAtTime(lerp(profile.jitterCentsIdle * 0.45, 5, rpmFrac), t, 0.06);
+      this.jitterAmpGain?.gain.setTargetAtTime(lerp(0.08, 0.03, rpmFrac), t, 0.06);
     }
 
     const lpfCutoff = lerp(profile.lpfMin, profile.lpfMax, Math.pow(rpmFrac, 0.85)) * lerp(0.76, 1.04, load);
@@ -488,6 +508,14 @@ export class EngineAudioRig {
       data[i] = Math.random() * 2 - 1;
     }
     return buffer;
+  }
+
+  resume(): void {
+    if (!this.ctx) return;
+    const state = this.ctx.state as string;
+    if (state === 'suspended' || state === 'interrupted') {
+      this.ctx.resume().catch(() => undefined);
+    }
   }
 
   suspend(): void {
