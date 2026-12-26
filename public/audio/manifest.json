@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "enabled": false,
+  "note": "See public/audio/README.md for exact filenames (idle.ogg, low.ogg, mid.ogg, high.ogg, off.ogg) to enable real CC0 supercar loop crossfading.",
+  "packs": {
+    "konark-v12": {
+      "idle": { "file": "idle.ogg", "baseRpm": 1150, "minRpm": 700, "maxRpm": 2600, "gain": 0.9 },
+      "low": { "file": "low.ogg", "baseRpm": 3200, "minRpm": 1800, "maxRpm": 4900, "gain": 1.0 },
+      "mid": { "file": "mid.ogg", "baseRpm": 5800, "minRpm": 4000, "maxRpm": 7600, "gain": 1.0 },
+      "high": { "file": "high.ogg", "baseRpm": 8200, "minRpm": 6500, "maxRpm": 10000, "gain": 1.0 },
+      "off": { "file": "off.ogg", "baseRpm": 5000, "minRpm": 1600, "maxRpm": 9600, "gain": 0.85 }
+    }
+  }
+}
