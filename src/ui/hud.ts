@@ -6,7 +6,7 @@ import type {
   VehiclePhysicsState,
 } from '../core/types';
 import { CAMERA_LABELS } from '../cameras/cameraRig';
-import type { SplineTrack } from '../world/splineTrack';
+import type { SplineSample, SplineTrack } from '../world/splineTrack';
 import type { ZoneDefinition } from '../zones/types';
 import type { RadarDot } from '../traffic/aiRivals';
 import { clamp, formatRaceTime, mpsToKmh } from '../utils/math';
@@ -40,6 +40,12 @@ export interface HudFrameState {
   runFinishS: number;
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+// 20 Hz text/instrument cadence: unreadable faster than this on a phone and cuts DOM churn ~3x.
+const HUD_UPDATE_INTERVAL_MS = 50;
+const MAX_RADAR_POOL = 8;
+const MAX_RIVAL_POOL = 8;
+
 function compactZoneName(shortName: string): string {
   return shortName
     .replace(' NH-16', '')
@@ -48,9 +54,15 @@ function compactZoneName(shortName: string): string {
     .replace(' Dam', '');
 }
 
+interface FeedbackPillSpec {
+  text: string;
+  kind: '' | 'nearmiss' | 'drift' | 'warning';
+}
+
 export class MotorsportHud {
   readonly root: HTMLElement;
-  private readonly posEl: HTMLElement;
+  private readonly posMainEl: HTMLElement;
+  private readonly posSubEl: HTMLElement;
   private readonly timerEl: HTMLElement;
   private readonly subStatEl: HTMLElement;
   private readonly fpsEl: HTMLElement;
@@ -59,6 +71,8 @@ export class MotorsportHud {
   private readonly zoneFillEl: HTMLElement;
   private readonly splitEl: HTMLElement;
   private readonly zoneBannerEl: HTMLElement;
+  private readonly zoneBannerEyebrowEl: HTMLElement;
+  private readonly zoneBannerTitleEl: HTMLElement;
   private readonly radarEl: HTMLElement;
   private readonly camLabelEl: HTMLElement;
   private readonly muteBtn: HTMLButtonElement;
@@ -77,10 +91,37 @@ export class MotorsportHud {
   private readonly minimapCarEl: SVGCircleElement;
   private readonly minimapRivalsEl: SVGGElement;
   private readonly mapScaleFn: (x: number, z: number) => [number, number];
+
+  // Pooled transient nodes keep per-frame DOM allocation at zero.
+  private sampleScratch: SplineSample | null = null;
+  private readonly rivalPool: SVGCircleElement[] = [];
+  private readonly radarPool: HTMLSpanElement[] = [];
+  private readonly feedbackPool: HTMLElement[] = [];
+  private rivalPoolVisible = 0;
+  private radarPoolVisible = 0;
+  private feedbackPoolVisible = 0;
+
+  // Diff caches: skip redundant text/attribute/style writes.
+  private readonly textCache = new Map<Element, string>();
+  private readonly attrCache = new Map<Element, Map<string, string>>();
+  private readonly styleCache = new Map<Element, Map<string, string>>();
+
   private bannerHideTimer: number | null = null;
   private splitHideTimer: number | null = null;
   private nearMissToast = '';
   private nearMissToastUntil = 0;
+  private lastUpdateMs = -Infinity;
+  private lastNitroTransform = '';
+  private lastZoneTransform = '';
+  private lastShiftKey = '';
+  private lastSpeedLinesOpacity = '';
+  private lastFeedbackKey = '';
+  private lastRadarVisible: boolean | null = null;
+  private lastSubStatHidden: boolean | null = null;
+  private lastRearHidden: boolean | null = null;
+  private lastRearActive: boolean | null = null;
+  private lastExploreActive: boolean | null = null;
+  private lastFpsHidden: boolean | null = null;
 
   constructor(track: SplineTrack, callbacks: HudCallbacks) {
     this.root = document.createElement('div');
@@ -123,7 +164,7 @@ export class MotorsportHud {
       <div class="speed-lines" data-el="speedLines"></div>
       <div class="hud-top-left">
         <div class="hud-stat-strip">
-          <div class="hud-pos" data-el="pos">1<small>/6</small></div>
+          <div class="hud-pos" data-el="pos"><span data-el="posMain">1</span><small data-el="posSub">/6</small></div>
           <div class="hud-divider"></div>
           <div>
             <div class="hud-timer" data-el="timer">00:00.00</div>
@@ -151,7 +192,10 @@ export class MotorsportHud {
         <div class="split-delta hidden" data-el="splitDelta"></div>
       </div>
 
-      <div class="zone-banner hidden" data-el="zoneBanner"></div>
+      <div class="zone-banner hidden" data-el="zoneBanner">
+        <span class="zb-eyebrow" data-el="zoneBannerEyebrow"></span>
+        <strong data-el="zoneBannerTitle"></strong>
+      </div>
       <div class="rear-indicator hidden" data-el="rearBadge">REAR VIEW</div>
       <div class="hud-feedback" data-el="feedback"></div>
       <div class="rear-radar hidden" data-el="radar" aria-hidden="true"></div>
@@ -202,28 +246,31 @@ export class MotorsportHud {
       </div>
     `;
 
-    this.posEl = this.root.querySelector('[data-el="pos"]') as HTMLElement;
-    this.timerEl = this.root.querySelector('[data-el="timer"]') as HTMLElement;
-    this.subStatEl = this.root.querySelector('[data-el="subStat"]') as HTMLElement;
-    this.fpsEl = this.root.querySelector('[data-el="fps"]') as HTMLElement;
-    this.zoneNameEl = this.root.querySelector('[data-el="zoneName"]') as HTMLElement;
-    this.zoneDistEl = this.root.querySelector('[data-el="zoneDist"]') as HTMLElement;
-    this.zoneFillEl = this.root.querySelector('[data-el="zoneFill"]') as HTMLElement;
-    this.splitEl = this.root.querySelector('[data-el="splitDelta"]') as HTMLElement;
-    this.zoneBannerEl = this.root.querySelector('[data-el="zoneBanner"]') as HTMLElement;
-    this.radarEl = this.root.querySelector('[data-el="radar"]') as HTMLElement;
-    this.camLabelEl = this.root.querySelector('[data-el="camLabel"]') as HTMLElement;
+    this.posMainEl = this.queryEl('posMain');
+    this.posSubEl = this.queryEl('posSub');
+    this.timerEl = this.queryEl('timer');
+    this.subStatEl = this.queryEl('subStat');
+    this.fpsEl = this.queryEl('fps');
+    this.zoneNameEl = this.queryEl('zoneName');
+    this.zoneDistEl = this.queryEl('zoneDist');
+    this.zoneFillEl = this.queryEl('zoneFill');
+    this.splitEl = this.queryEl('splitDelta');
+    this.zoneBannerEl = this.queryEl('zoneBanner');
+    this.zoneBannerEyebrowEl = this.queryEl('zoneBannerEyebrow');
+    this.zoneBannerTitleEl = this.queryEl('zoneBannerTitle');
+    this.radarEl = this.queryEl('radar');
+    this.camLabelEl = this.queryEl('camLabel');
     this.muteBtn = this.root.querySelector('[data-btn="mute"]') as HTMLButtonElement;
     this.exploreBtn = this.root.querySelector('[data-btn="explore"]') as HTMLButtonElement | null;
     this.rearBtn = this.root.querySelector('[data-btn="lookBack"]') as HTMLButtonElement | null;
-    this.rearBadgeEl = this.root.querySelector('[data-el="rearBadge"]') as HTMLElement;
-    this.feedbackEl = this.root.querySelector('[data-el="feedback"]') as HTMLElement;
-    this.speedLinesEl = this.root.querySelector('[data-el="speedLines"]') as HTMLElement;
-    this.speedEl = this.root.querySelector('[data-el="speed"]') as HTMLElement;
-    this.gearEl = this.root.querySelector('[data-el="gear"]') as HTMLElement;
-    this.gearModeEl = this.root.querySelector('[data-el="gearMode"]') as HTMLElement;
-    this.nitroFillEl = this.root.querySelector('[data-el="nitroFill"]') as HTMLElement;
-    this.nitroPctEl = this.root.querySelector('[data-el="nitroPct"]') as HTMLElement;
+    this.rearBadgeEl = this.queryEl('rearBadge');
+    this.feedbackEl = this.queryEl('feedback');
+    this.speedLinesEl = this.queryEl('speedLines');
+    this.speedEl = this.queryEl('speed');
+    this.gearEl = this.queryEl('gear');
+    this.gearModeEl = this.queryEl('gearMode');
+    this.nitroFillEl = this.queryEl('nitroFill');
+    this.nitroPctEl = this.queryEl('nitroPct');
     this.tachArcEl = this.root.querySelector('[data-el="tachArc"]') as unknown as SVGPathElement;
     this.minimapCarEl = this.root.querySelector('[data-el="mapCar"]') as unknown as SVGCircleElement;
     this.minimapRivalsEl = this.root.querySelector('[data-el="mapRivals"]') as unknown as SVGGElement;
@@ -252,21 +299,58 @@ export class MotorsportHud {
     }
   }
 
+  private queryEl(name: string): HTMLElement {
+    const el = this.root.querySelector(`[data-el="${name}"]`);
+    if (!el) throw new Error(`HUD element missing: ${name}`);
+    return el as HTMLElement;
+  }
+
+  private setText(el: Element, value: string): void {
+    if (this.textCache.get(el) === value) return;
+    this.textCache.set(el, value);
+    el.textContent = value;
+  }
+
+  private setAttr(el: Element, name: string, value: string): void {
+    let map = this.attrCache.get(el);
+    if (!map) {
+      map = new Map<string, string>();
+      this.attrCache.set(el, map);
+    }
+    if (map.get(name) === value) return;
+    map.set(name, value);
+    el.setAttribute(name, value);
+  }
+
+  private setStyle(el: HTMLElement, prop: string, value: string): void {
+    let map = this.styleCache.get(el);
+    if (!map) {
+      map = new Map<string, string>();
+      this.styleCache.set(el, map);
+    }
+    if (map.get(prop) === value) return;
+    map.set(prop, value);
+    el.style.setProperty(prop, value);
+  }
+
   setVisible(visible: boolean): void {
     this.root.classList.toggle('hidden', !visible);
   }
 
   setShowFps(show: boolean, fps: number): void {
-    this.fpsEl.classList.toggle('hidden', !show);
-    if (show) this.fpsEl.textContent = `${fps} FPS`;
+    if (this.lastFpsHidden !== !show) {
+      this.lastFpsHidden = !show;
+      this.fpsEl.classList.toggle('hidden', !show);
+    }
+    if (show) this.setText(this.fpsEl, `${Math.max(0, Math.round(fps))} FPS`);
   }
 
   setCameraLabel(mode: CameraMode): void {
-    this.camLabelEl.textContent = CAMERA_LABELS[mode];
+    this.setText(this.camLabelEl, CAMERA_LABELS[mode]);
   }
 
   setMuted(muted: boolean): void {
-    this.muteBtn.textContent = muted ? 'MUTE' : 'SND';
+    this.setText(this.muteBtn, muted ? 'MUTE' : 'SND');
     this.muteBtn.classList.toggle('active', !muted);
   }
 
@@ -289,15 +373,93 @@ export class MotorsportHud {
 
   showZoneBanner(zone: ZoneDefinition, totalZones: number): void {
     if (this.bannerHideTimer !== null) window.clearTimeout(this.bannerHideTimer);
-    this.zoneBannerEl.innerHTML = `
-      <span class="zb-eyebrow">ZONE ${zone.order} / ${totalZones} • ${zone.timeOfDayLabel.toUpperCase()}</span>
-      <strong>${zone.name.toUpperCase()}</strong>
-    `;
+    // Static nodes were built once in the constructor; only text content changes here.
+    this.zoneBannerEyebrowEl.textContent = `ZONE ${zone.order} / ${totalZones} • ${zone.timeOfDayLabel.toUpperCase()}`;
+    this.zoneBannerTitleEl.textContent = zone.name.toUpperCase();
     this.zoneBannerEl.classList.remove('hidden');
     this.bannerHideTimer = window.setTimeout(() => {
       this.zoneBannerEl.classList.add('hidden');
       this.bannerHideTimer = null;
     }, 3200);
+  }
+
+  private updateRivalDots(track: SplineTrack, rivalPositions: readonly { s: number }[]): void {
+    const count = Math.min(rivalPositions.length, MAX_RIVAL_POOL);
+    const sampleScratch = this.sampleScratch ?? (this.sampleScratch = track.getSample(0));
+    for (let i = 0; i < count; i++) {
+      let circle = this.rivalPool[i];
+      if (!circle) {
+        circle = document.createElementNS(SVG_NS, 'circle') as SVGCircleElement;
+        circle.setAttribute('r', '2.2');
+        circle.setAttribute('fill', '#2de2ff');
+        circle.setAttribute('opacity', '0.9');
+        this.minimapRivalsEl.appendChild(circle);
+        this.rivalPool.push(circle);
+      }
+      const rs = track.getSample(rivalPositions[i].s, sampleScratch);
+      const [rx, ry] = this.mapScaleFn(rs.position.x, rs.position.z);
+      this.setAttr(circle, 'cx', rx.toFixed(1));
+      this.setAttr(circle, 'cy', ry.toFixed(1));
+    }
+    for (let i = count; i < this.rivalPoolVisible; i++) {
+      this.setAttr(this.rivalPool[i], 'display', 'none');
+    }
+    for (let i = 0; i < count; i++) {
+      this.setAttr(this.rivalPool[i], 'display', 'inline');
+    }
+    this.rivalPoolVisible = count;
+  }
+
+  private updateRadar(dots: readonly RadarDot[], visible: boolean): void {
+    if (this.lastRadarVisible !== visible) {
+      this.lastRadarVisible = visible;
+      this.radarEl.classList.toggle('hidden', !visible);
+    }
+    const count = visible ? Math.min(dots.length, MAX_RADAR_POOL) : 0;
+    for (let i = 0; i < count; i++) {
+      let dot = this.radarPool[i];
+      if (!dot) {
+        dot = document.createElement('span');
+        dot.className = 'radar-dot';
+        this.radarEl.appendChild(dot);
+        this.radarPool.push(dot);
+      }
+      const dotData = dots[i];
+      const leftPct = 50 + dotData.lateralNorm * 40;
+      const size = Math.round(8 + dotData.proximity * 8);
+      this.setStyle(dot, 'left', `${leftPct.toFixed(1)}%`);
+      this.setStyle(dot, 'width', `${size}px`);
+      this.setStyle(dot, 'height', `${size}px`);
+      this.setStyle(dot, 'opacity', (0.45 + dotData.proximity * 0.55).toFixed(2));
+      this.setStyle(dot, 'display', 'block');
+    }
+    for (let i = count; i < this.radarPoolVisible; i++) {
+      this.setStyle(this.radarPool[i], 'display', 'none');
+    }
+    this.radarPoolVisible = count;
+  }
+
+  private updateFeedback(pills: readonly FeedbackPillSpec[]): void {
+    let key = '';
+    for (const p of pills) key += `${p.kind}|${p.text}#`;
+    if (key === this.lastFeedbackKey) return;
+    this.lastFeedbackKey = key;
+
+    for (let i = 0; i < pills.length; i++) {
+      let pill = this.feedbackPool[i];
+      if (!pill) {
+        pill = document.createElement('div');
+        this.feedbackEl.appendChild(pill);
+        this.feedbackPool.push(pill);
+      }
+      this.setText(pill, pills[i].text);
+      this.setAttr(pill, 'class', `feedback-pill${pills[i].kind ? ` ${pills[i].kind}` : ''}`);
+      this.setStyle(pill, 'display', '');
+    }
+    for (let i = pills.length; i < this.feedbackPoolVisible; i++) {
+      this.setStyle(this.feedbackPool[i], 'display', 'none');
+    }
+    this.feedbackPoolVisible = pills.length;
   }
 
   update(
@@ -307,142 +469,180 @@ export class MotorsportHud {
     track: SplineTrack,
     frame: HudFrameState
   ): void {
+    const nowMs = performance.now();
+    if (nowMs - this.lastUpdateMs < HUD_UPDATE_INTERVAL_MS) return;
+    this.lastUpdateMs = nowMs;
+
     const speedKmh = Math.max(0, Math.round(mpsToKmh(state.vLong)));
-    this.speedEl.textContent = state.isReversing
-      ? String(Math.round(Math.abs(mpsToKmh(state.vLong))))
-      : String(speedKmh);
-    this.gearEl.textContent = spec.isElectric
-      ? state.isReversing
-        ? 'R'
-        : 'D'
-      : state.isReversing
-        ? 'R'
-        : String(state.gear);
-    this.gearModeEl.textContent = spec.isElectric ? 'EV' : transmission === 'manual' ? 'M' : 'A';
+    this.setText(
+      this.speedEl,
+      state.isReversing ? String(Math.round(Math.abs(mpsToKmh(state.vLong)))) : String(speedKmh)
+    );
+    this.setText(
+      this.gearEl,
+      spec.isElectric ? (state.isReversing ? 'R' : 'D') : state.isReversing ? 'R' : String(state.gear)
+    );
+    this.setText(this.gearModeEl, spec.isElectric ? 'EV' : transmission === 'manual' ? 'M' : 'A');
 
     if (frame.mode === 'grandTour' || frame.mode === 'quickRace') {
-      this.posEl.innerHTML = `${frame.position}<small>/${frame.totalRacers}</small>`;
-      this.timerEl.textContent = formatRaceTime(frame.raceTimeSec);
-      this.subStatEl.classList.add('hidden');
+      this.setText(this.posMainEl, String(frame.position));
+      this.setText(this.posSubEl, `/${frame.totalRacers}`);
+      this.setText(this.timerEl, formatRaceTime(frame.raceTimeSec));
+      if (this.lastSubStatHidden !== true) {
+        this.lastSubStatHidden = true;
+        this.subStatEl.classList.add('hidden');
+      }
     } else if (frame.mode === 'driftAttack') {
-      this.posEl.innerHTML = `DRF<small>x${Math.max(1, frame.nearMissCombo)}</small>`;
-      this.timerEl.textContent = `${Math.max(0, frame.modeTimerSec).toFixed(1)}s`;
+      this.setText(this.posMainEl, 'DRF');
+      this.setText(this.posSubEl, `x${Math.max(1, frame.nearMissCombo)}`);
+      this.setText(this.timerEl, `${Math.max(0, frame.modeTimerSec).toFixed(1)}s`);
       const totalDrf = Math.round(state.driftScoreTotal + state.driftScoreCurrent);
-      this.subStatEl.textContent = `${totalDrf.toLocaleString('en-US')} DRF PT`;
-      this.subStatEl.classList.remove('hidden');
+      this.setText(this.subStatEl, `${totalDrf.toLocaleString('en-US')} DRF PT`);
+      if (this.lastSubStatHidden !== false) {
+        this.lastSubStatHidden = false;
+        this.subStatEl.classList.remove('hidden');
+      }
     } else if (frame.mode === 'endless') {
-      this.posEl.innerHTML = `x${Math.max(1, frame.nearMissCombo)}`;
-      this.timerEl.textContent = `${Math.round(frame.endlessScore).toLocaleString('en-US')} PT`;
-      this.subStatEl.classList.add('hidden');
+      this.setText(this.posMainEl, `x${Math.max(1, frame.nearMissCombo)}`);
+      this.setText(this.posSubEl, '');
+      this.setText(this.timerEl, `${Math.round(frame.endlessScore).toLocaleString('en-US')} PT`);
+      if (this.lastSubStatHidden !== true) {
+        this.lastSubStatHidden = true;
+        this.subStatEl.classList.add('hidden');
+      }
     } else {
-      this.posEl.innerHTML = `TT`;
-      this.timerEl.textContent = formatRaceTime(frame.raceTimeSec);
+      this.setText(this.posMainEl, 'TT');
+      this.setText(this.posSubEl, '');
+      this.setText(this.timerEl, formatRaceTime(frame.raceTimeSec));
       const goldStr = frame.timeTrialGoldSec ? `GOLD ${formatRaceTime(frame.timeTrialGoldSec)}` : '';
       const ghostStr = frame.hasGhostReplay ? 'GHOST ON' : 'RECORDING GHOST';
-      this.subStatEl.textContent = goldStr ? `${goldStr} • ${ghostStr}` : ghostStr;
-      this.subStatEl.classList.remove('hidden');
-    }
-
-    const rpmRatio = clamp(state.rpm / spec.redlineRpm, 0, 1);
-    this.tachArcEl.setAttribute('stroke-dashoffset', (100 - rpmRatio * 100).toFixed(1));
-    this.tachArcEl.setAttribute(
-      'stroke',
-      spec.isElectric ? '#2de2ff' : rpmRatio > 0.88 ? '#ff3b5c' : rpmRatio > 0.72 ? '#2de2ff' : '#ff9c2a'
-    );
-
-    for (let i = 0; i < this.shiftDots.length; i++) {
-      const thresh = 0.52 + i * 0.08;
-      const dot = this.shiftDots[i];
-      dot.className = 'shift-dot';
-      if (rpmRatio >= thresh) {
-        dot.classList.add(spec.isElectric ? 'on-cyan' : i >= 4 ? 'on-red' : i >= 2 ? 'on-amber' : 'on-green');
+      this.setText(this.subStatEl, goldStr ? `${goldStr} • ${ghostStr}` : ghostStr);
+      if (this.lastSubStatHidden !== false) {
+        this.lastSubStatHidden = false;
+        this.subStatEl.classList.remove('hidden');
       }
     }
 
-    const nitroPct = Math.round(state.nitro * 100);
-    this.nitroFillEl.style.width = `${nitroPct}%`;
-    this.nitroPctEl.textContent = `${nitroPct}%`;
+    const rpmRatio = clamp(state.rpm / spec.redlineRpm, 0, 1);
+    this.setAttr(this.tachArcEl, 'stroke-dashoffset', (100 - rpmRatio * 100).toFixed(1));
+    const tachColor = spec.isElectric
+      ? '#2de2ff'
+      : rpmRatio > 0.88
+        ? '#ff3b5c'
+        : rpmRatio > 0.72
+          ? '#2de2ff'
+          : '#ff9c2a';
+    this.setAttr(this.tachArcEl, 'stroke', tachColor);
+
+    let shiftKey = '';
+    for (let i = 0; i < this.shiftDots.length; i++) {
+      const thresh = 0.52 + i * 0.08;
+      // 0 = off, 1 = green, 2 = amber, 3 = red, 4 = cyan
+      shiftKey += rpmRatio < thresh ? '0' : spec.isElectric ? '4' : i >= 4 ? '3' : i >= 2 ? '2' : '1';
+    }
+    if (shiftKey !== this.lastShiftKey) {
+      this.lastShiftKey = shiftKey;
+      const suffix = ['', ' on-green', ' on-amber', ' on-red', ' on-cyan'];
+      for (let i = 0; i < this.shiftDots.length; i++) {
+        this.shiftDots[i].className = `shift-dot${suffix[Number(shiftKey[i])]}`;
+      }
+    }
+
+    const nitroTransform = clamp(state.nitro, 0, 1).toFixed(3);
+    if (nitroTransform !== this.lastNitroTransform) {
+      this.lastNitroTransform = nitroTransform;
+      this.nitroFillEl.style.transform = `scaleX(${nitroTransform})`;
+    }
+    this.setText(this.nitroPctEl, `${Math.round(clamp(state.nitro, 0, 1) * 100)}%`);
 
     const currentZone = track.findZoneAt(state.s);
     const nextZone = track.getNextZone(currentZone.id);
+    let zoneTransform: string;
     if (frame.mode === 'endless') {
-      this.zoneNameEl.textContent = `${compactZoneName(currentZone.shortName).toUpperCase()} • ENDLESS`;
-      this.zoneDistEl.textContent = `${(state.distanceDrivenM / 1000).toFixed(2)} KM`;
-      this.zoneFillEl.style.width = `${((state.s / track.totalLength) * 100).toFixed(1)}%`;
+      this.setText(this.zoneNameEl, `${compactZoneName(currentZone.shortName).toUpperCase()} • ENDLESS`);
+      this.setText(this.zoneDistEl, `${(state.distanceDrivenM / 1000).toFixed(2)} KM`);
+      zoneTransform = clamp(state.s / Math.max(1, track.totalLength), 0, 1).toFixed(3);
     } else {
       const span = Math.max(1, frame.runFinishS - frame.runStartS);
       const progress = clamp((state.s - frame.runStartS) / span, 0, 1);
       const remainingKm = Math.max(0, (frame.runFinishS - state.s) / 1000);
       const curLabel = compactZoneName(currentZone.shortName).toUpperCase();
       const nxtLabel = nextZone ? compactZoneName(nextZone.shortName).toUpperCase() : 'FINISH';
-      this.zoneNameEl.textContent = `${curLabel} → ${nxtLabel}`;
-      this.zoneDistEl.textContent = `${remainingKm.toFixed(2)} KM`;
-      this.zoneFillEl.style.width = `${(progress * 100).toFixed(1)}%`;
+      this.setText(this.zoneNameEl, `${curLabel} → ${nxtLabel}`);
+      this.setText(this.zoneDistEl, `${remainingKm.toFixed(2)} KM`);
+      zoneTransform = progress.toFixed(3);
+    }
+    if (zoneTransform !== this.lastZoneTransform) {
+      this.lastZoneTransform = zoneTransform;
+      this.zoneFillEl.style.transform = `scaleX(${zoneTransform})`;
     }
 
-    const sample = track.getSample(state.s);
+    const sample = track.getSample(
+      state.s,
+      this.sampleScratch ?? (this.sampleScratch = track.getSample(0))
+    );
     const [mx, my] = this.mapScaleFn(sample.position.x, sample.position.z);
-    this.minimapCarEl.setAttribute('cx', mx.toFixed(1));
-    this.minimapCarEl.setAttribute('cy', my.toFixed(1));
+    this.setAttr(this.minimapCarEl, 'cx', mx.toFixed(1));
+    this.setAttr(this.minimapCarEl, 'cy', my.toFixed(1));
 
     if (frame.rivalPositions.length > 0) {
-      let dots = '';
-      for (const r of frame.rivalPositions) {
-        const rs = track.getSample(r.s);
-        const [rx, ry] = this.mapScaleFn(rs.position.x, rs.position.z);
-        dots += `<circle cx="${rx.toFixed(1)}" cy="${ry.toFixed(1)}" r="2.2" fill="#2de2ff" opacity="0.9"/>`;
+      this.updateRivalDots(track, frame.rivalPositions);
+    } else if (this.rivalPoolVisible > 0) {
+      for (let i = 0; i < this.rivalPoolVisible; i++) {
+        this.setAttr(this.rivalPool[i], 'display', 'none');
       }
-      this.minimapRivalsEl.innerHTML = dots;
-    } else {
-      this.minimapRivalsEl.innerHTML = '';
+      this.rivalPoolVisible = 0;
     }
 
-    if (frame.radarDots.length > 0 && !frame.lookBack) {
-      this.radarEl.classList.remove('hidden');
-      this.radarEl.innerHTML = frame.radarDots
-        .map((dot) => {
-          const leftPct = 50 + dot.lateralNorm * 40;
-          const size = 8 + dot.proximity * 8;
-          return `<span class="radar-dot" style="left:${leftPct.toFixed(1)}%;width:${size.toFixed(0)}px;height:${size.toFixed(0)}px;opacity:${(0.45 + dot.proximity * 0.55).toFixed(2)}"></span>`;
-        })
-        .join('');
-    } else {
-      this.radarEl.classList.add('hidden');
-    }
+    this.updateRadar(frame.radarDots, frame.radarDots.length > 0 && !frame.lookBack);
 
-    this.rearBadgeEl.classList.toggle('hidden', !frame.lookBack);
-    this.rearBtn?.classList.toggle('active', frame.lookBack);
+    if (this.lastRearHidden !== !frame.lookBack) {
+      this.lastRearHidden = !frame.lookBack;
+      this.rearBadgeEl.classList.toggle('hidden', !frame.lookBack);
+    }
+    if (this.lastRearActive !== frame.lookBack) {
+      this.lastRearActive = frame.lookBack;
+      this.rearBtn?.classList.toggle('active', frame.lookBack);
+    }
     if (this.exploreBtn) {
-      this.exploreBtn.textContent = frame.onFoot ? 'ENTER' : 'EXIT';
-      this.exploreBtn.classList.toggle('active', frame.onFoot || frame.canEnterCar);
+      this.setText(this.exploreBtn, frame.onFoot ? 'ENTER' : 'EXIT');
+      const active = frame.onFoot || frame.canEnterCar;
+      if (this.lastExploreActive !== active) {
+        this.lastExploreActive = active;
+        this.exploreBtn.classList.toggle('active', active);
+      }
     }
-    this.speedLinesEl.style.opacity = !frame.onFoot && state.nitroActive ? '0.68' : !frame.onFoot && speedKmh > 255 ? '0.24' : '0';
+    const speedOpacity = !frame.onFoot && state.nitroActive ? '0.68' : !frame.onFoot && speedKmh > 255 ? '0.24' : '0';
+    if (speedOpacity !== this.lastSpeedLinesOpacity) {
+      this.lastSpeedLinesOpacity = speedOpacity;
+      this.speedLinesEl.style.opacity = speedOpacity;
+    }
 
-    const pills: string[] = [];
+    const pills: FeedbackPillSpec[] = [];
     if (frame.exploreHint) {
-      pills.push(`<div class="feedback-pill nearmiss">${frame.exploreHint}</div>`);
+      pills.push({ text: frame.exploreHint, kind: 'nearmiss' });
     } else if (frame.onFoot && frame.canEnterCar) {
-      pills.push('<div class="feedback-pill nearmiss">F • ENTER CAR</div>');
+      pills.push({ text: 'F • ENTER CAR', kind: 'nearmiss' });
     } else if (frame.onFoot) {
-      pills.push('<div class="feedback-pill">EXPLORE • DRAG SCREEN TO LOOK • Q/E</div>');
+      pills.push({ text: 'EXPLORE • DRAG SCREEN TO LOOK • Q/E', kind: '' });
     }
-    if (performance.now() < this.nearMissToastUntil && this.nearMissToast) {
-      pills.push(`<div class="feedback-pill nearmiss">${this.nearMissToast}</div>`);
+    if (nowMs < this.nearMissToastUntil && this.nearMissToast) {
+      pills.push({ text: this.nearMissToast, kind: 'nearmiss' });
     }
-    if (state.inSlipstream) pills.push('<div class="feedback-pill">SLIPSTREAM</div>');
-    if (state.nitroActive) pills.push('<div class="feedback-pill">NITRO OVERDRIVE</div>');
+    if (state.inSlipstream) pills.push({ text: 'SLIPSTREAM', kind: '' });
+    if (state.nitroActive) pills.push({ text: 'NITRO OVERDRIVE', kind: '' });
     if (state.isDrifting && state.driftScoreCurrent >= 20) {
-      pills.push(`<div class="feedback-pill drift">DRIFT +${Math.round(state.driftScoreCurrent)}</div>`);
+      pills.push({ text: `DRIFT +${Math.round(state.driftScoreCurrent)}`, kind: 'drift' });
     }
     if (frame.raceTimeSec - state.lastPerfectShiftTime < 1.3 && state.lastPerfectShiftTime > 0) {
-      pills.push('<div class="feedback-pill">PERFECT SHIFT</div>');
+      pills.push({ text: 'PERFECT SHIFT', kind: '' });
     }
     if (state.surface === 'shoulder' && speedKmh > 40) {
-      pills.push('<div class="feedback-pill warning">SAND SHOULDER</div>');
+      pills.push({ text: 'SAND SHOULDER', kind: 'warning' });
     }
     if (frame.tiltNotice) {
-      pills.push(`<div class="feedback-pill warning">${frame.tiltNotice}</div>`);
+      pills.push({ text: frame.tiltNotice, kind: 'warning' });
     }
-    this.feedbackEl.innerHTML = pills.join('');
+    this.updateFeedback(pills);
   }
 }

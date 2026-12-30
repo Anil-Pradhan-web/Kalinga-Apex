@@ -221,14 +221,36 @@ export function buildCockpitInterior(
   }
 
   let lastDrawMs = -1000;
+  let lastSpeedLabel = '';
+  let lastGearLabel = '';
+  let lastFilledBars = -1;
+  let lastNitroPct = -1;
+  let dashDirty = true;
 
   const drawDash = (speedKmh: number, rpmRatio: number, gear: number, nitro: number): void => {
     if (!dashCtx) return;
-    dashCtx.fillStyle = isEv ? '#06111c' : '#090d14';
-    dashCtx.fillRect(0, 0, 384, 160);
-
     const bars = 12;
     const filled = Math.round(Math.max(0, Math.min(1, rpmRatio)) * bars);
+    const speedLabel = String(Math.round(speedKmh)).padStart(3, '0');
+    const gearLabel = isEv ? 'D' : String(gear);
+    const nitroPct = Math.round(Math.max(0, Math.min(1, nitro)) * 100);
+    if (
+      !dashDirty &&
+      speedLabel === lastSpeedLabel &&
+      gearLabel === lastGearLabel &&
+      filled === lastFilledBars &&
+      nitroPct === lastNitroPct
+    ) {
+      return;
+    }
+    dashDirty = false;
+    lastSpeedLabel = speedLabel;
+    lastGearLabel = gearLabel;
+    lastFilledBars = filled;
+    lastNitroPct = nitroPct;
+
+    dashCtx.fillStyle = isEv ? '#06111c' : '#090d14';
+    dashCtx.fillRect(0, 0, 384, 160);
     for (let i = 0; i < bars; i++) {
       dashCtx.fillStyle =
         i < filled
@@ -248,7 +270,7 @@ export function buildCockpitInterior(
     dashCtx.fillStyle = '#f4f7fb';
     dashCtx.font = 'bold 76px monospace';
     dashCtx.textAlign = 'left';
-    dashCtx.fillText(String(Math.round(speedKmh)).padStart(3, '0'), 18, 118);
+    dashCtx.fillText(speedLabel, 18, 118);
     dashCtx.fillStyle = '#8fa0b5';
     dashCtx.font = 'bold 18px sans-serif';
     dashCtx.fillText('KM/H', 22, 144);
@@ -256,12 +278,12 @@ export function buildCockpitInterior(
     dashCtx.fillStyle = isEv ? '#2de2ff' : '#ff9c2a';
     dashCtx.font = 'bold 82px monospace';
     dashCtx.textAlign = 'right';
-    dashCtx.fillText(isEv ? 'D' : String(gear), 360, 116);
+    dashCtx.fillText(gearLabel, 360, 116);
 
     dashCtx.fillStyle = '#1f2836';
     dashCtx.fillRect(200, 130, 162, 14);
     dashCtx.fillStyle = '#2de2ff';
-    dashCtx.fillRect(200, 130, Math.round(Math.max(0, Math.min(1, nitro)) * 162), 14);
+    dashCtx.fillRect(200, 130, Math.round((nitroPct / 100) * 162), 14);
 
     dashTexture.needsUpdate = true;
   };
@@ -275,7 +297,8 @@ export function buildCockpitInterior(
     driverEyeLocal,
     update(steerAngle, speedKmh, rpmRatio, gear, nitro, nowMs) {
       steeringWheel.rotation.z = -steerAngle * 3.8;
-      if (nowMs - lastDrawMs >= 66) {
+      // ~12 Hz texture budget; drawDash itself skips identical frames.
+      if (nowMs - lastDrawMs >= 85) {
         lastDrawMs = nowMs;
         drawDash(speedKmh, rpmRatio, gear, nitro);
       }

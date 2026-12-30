@@ -6,6 +6,7 @@ import type {
   VehiclePhysicsState,
 } from './types';
 import { approach, clamp, damp, lerp, mpsToKmh } from '../utils/math';
+import { computeLateralLimit } from './collision';
 
 export interface RoadQuery {
   curvature: number;
@@ -129,6 +130,8 @@ export function stepVehiclePhysics(
   const effectiveThrottle = assists.autoAccelerate && input.brake < 0.15 ? 1 : clamp(input.throttle, 0, 1);
   const effectiveBrake = clamp(input.brake, 0, 1);
   const steerInput = clamp(input.steer, -1, 1);
+  const nitroGainRate =
+    Number.isFinite(spec.nitroGainRate) && spec.nitroGainRate > 0 ? spec.nitroGainRate : 1.0;
 
   if (!allowMovement) {
     const revTarget = lerp(spec.idleRpm, spec.redlineRpm * 0.88, effectiveThrottle);
@@ -158,7 +161,7 @@ export function stepVehiclePhysics(
       if (state.rpm >= spec.redlineRpm * 0.86 && state.rpm <= spec.redlineRpm * 1.01) {
         state.perfectShifts += 1;
         state.lastPerfectShiftTime = raceTimeSec;
-        state.nitro = clamp(state.nitro + 0.06, 0, 1);
+        state.nitro = clamp(state.nitro + 0.06 * nitroGainRate, 0, 1);
       }
       state.gear += 1;
       state.shiftCutTimer = 0.085;
@@ -196,7 +199,7 @@ export function stepVehiclePhysics(
   if (state.nitroActive) {
     state.nitro = Math.max(0, state.nitro - spec.nitroDrainPerSec * dt);
   } else {
-    state.nitro = Math.min(1, state.nitro + (state.inSlipstream ? 0.065 : 0.012) * dt);
+    state.nitro = Math.min(1, state.nitro + (state.inSlipstream ? 0.065 : 0.012) * nitroGainRate * dt);
   }
 
   const speedSq = state.vLong * state.vLong + state.vLat * state.vLat;
@@ -310,7 +313,11 @@ export function stepVehiclePhysics(
     state.driftAngleRad = Math.atan2(state.vLat, Math.max(Math.abs(state.vLong), 4.0));
     const driftGain = Math.abs(state.driftAngleRad) * state.vLong * 18;
     state.driftScoreCurrent += driftGain * dt;
-    state.nitro = clamp(state.nitro + clamp(Math.abs(state.driftAngleRad) * 0.16, 0, 0.2) * dt, 0, 1);
+    state.nitro = clamp(
+      state.nitro + clamp(Math.abs(state.driftAngleRad) * 0.16, 0, 0.2) * nitroGainRate * dt,
+      0,
+      1
+    );
   } else {
     state.driftAngleRad = damp(state.driftAngleRad, 0, 9, dt);
     if (state.driftScoreCurrent > 10) {
@@ -353,7 +360,7 @@ export function stepVehiclePhysics(
   }
 
   // Strict barrier containment prevents car fenders from clipping concrete walls
-  const maxLateral = road.halfWidth + road.shoulderWidth - spec.widthM * 0.55 - 0.14;
+  const maxLateral = computeLateralLimit(road.halfWidth, road.shoulderWidth, spec.widthM);
   if (Math.abs(state.d) > maxLateral) {
     const sign = Math.sign(state.d);
     const impactSpeed = Math.abs(ddDt);

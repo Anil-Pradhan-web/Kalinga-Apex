@@ -1,6 +1,6 @@
 :root {
   --bg-deep: #070b14;
-  --panel-bg: rgba(9, 14, 24, 0.72);
+  --panel-bg: rgba(9, 14, 24, 0.86);
   --panel-border: rgba(255, 255, 255, 0.14);
   --panel-strong: rgba(8, 12, 20, 0.9);
   --text-main: #f4f7fb;
@@ -104,6 +104,11 @@ button:focus-visible {
   #rotate-overlay {
     display: flex;
   }
+  /* Portrait phones are blocked by the rotate prompt; stop laying out or compositing HUD/controls behind it. */
+  .hud-layer,
+  .touch-controls {
+    display: none !important;
+  }
 }
 
 .rotate-card {
@@ -112,7 +117,6 @@ button:focus-visible {
   border-radius: 20px;
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
-  backdrop-filter: blur(12px);
 }
 
 .rotate-icon {
@@ -267,6 +271,10 @@ button:focus-visible {
   appearance: none;
   border: none;
   border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
   padding: 13px 28px;
   background: linear-gradient(135deg, #ff9c2a 0%, #ff5a2a 100%);
   color: #0b0d12;
@@ -286,6 +294,10 @@ button:focus-visible {
   appearance: none;
   border: 1px solid var(--panel-border);
   border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
   padding: 12px 18px;
   background: var(--panel-bg);
   color: var(--text-main);
@@ -293,7 +305,6 @@ button:focus-visible {
   font-size: 0.85rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  backdrop-filter: blur(8px);
 }
 
 .btn-secondary:active {
@@ -308,9 +319,8 @@ button:focus-visible {
   gap: 10px;
   padding: 8px 14px;
   border-radius: 12px;
-  background: rgba(6, 10, 18, 0.68);
+  background: rgba(6, 10, 18, 0.84);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(8px);
   width: fit-content;
   font-size: 0.78rem;
   color: var(--text-muted);
@@ -393,7 +403,6 @@ button:focus-visible {
   border-radius: 12px;
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
-  backdrop-filter: blur(8px);
 }
 
 .hud-pos {
@@ -458,7 +467,6 @@ button:focus-visible {
   border-radius: 12px;
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
-  backdrop-filter: blur(8px);
   text-align: center;
 }
 
@@ -476,8 +484,11 @@ button:focus-visible {
 }
 
 .zone-label-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-align: left;
 }
 
 .zone-label-dist {
@@ -495,10 +506,13 @@ button:focus-visible {
 
 .zone-progress-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--accent-amber), var(--accent-cyan));
-  transition: width 80ms linear;
+  transform: scaleX(0);
+  transform-origin: left center;
+  will-change: transform;
+  transition: transform 80ms linear;
 }
 
 .hud-top-right {
@@ -511,12 +525,13 @@ button:focus-visible {
 }
 
 .icon-btn {
-  width: 40px;
-  height: 40px;
+  min-width: 48px;
+  min-height: 48px;
+  width: 48px;
+  height: 48px;
   border-radius: 11px;
   border: 1px solid var(--panel-border);
   background: var(--panel-bg);
-  backdrop-filter: blur(8px);
   display: grid;
   place-items: center;
   font-size: 0.72rem;
@@ -537,7 +552,7 @@ button:focus-visible {
 
 .hud-feedback {
   position: absolute;
-  top: calc(82px + var(--safe-top));
+  top: calc(116px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -601,7 +616,6 @@ button:focus-visible {
   border-radius: 16px;
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
-  backdrop-filter: blur(10px);
 }
 
 .tach-svg {
@@ -686,10 +700,13 @@ button:focus-visible {
 
 .nitro-bar-fill {
   height: 100%;
-  width: 60%;
+  width: 100%;
   background: linear-gradient(90deg, #ff9c2a, #2de2ff);
   border-radius: 999px;
-  transition: width 60ms linear;
+  transform: scaleX(0);
+  transform-origin: left center;
+  will-change: transform;
+  transition: transform 60ms linear;
 }
 
 .nitro-label-row {
@@ -736,8 +753,7 @@ button:focus-visible {
   height: 80px;
   border-radius: 18px;
   border: 1.5px solid rgba(255, 255, 255, 0.28);
-  background: rgba(12, 18, 30, 0.64);
-  backdrop-filter: blur(6px);
+  background: rgba(12, 18, 30, 0.82);
   color: var(--text-main);
   font-size: 1.55rem;
   font-weight: 900;
@@ -855,23 +871,42 @@ button:focus-visible {
 /* Extra breathing room on short phone landscape screens */
 @media (max-height: 460px) {
   .hud-top-center {
-    width: min(260px, 34vw);
-    padding: 5px 10px 6px;
+    width: min(210px, 26vw);
+    padding: 5px 9px 6px;
   }
   .zone-label-row {
-    font-size: 0.61rem;
+    font-size: 0.6rem;
+    margin-bottom: 4px;
+  }
+  .zone-banner {
+    top: calc(54px + var(--safe-top));
+    padding: 5px 14px;
+  }
+  .zone-banner strong {
+    font-size: 0.9rem;
+  }
+  .hud-feedback {
+    top: calc(104px + var(--safe-top));
+    gap: 3px;
+  }
+  .feedback-pill {
+    padding: 3px 10px;
+    font-size: 0.68rem;
   }
   .hud-top-right {
-    gap: 5px;
+    gap: 4px;
   }
   .icon-btn {
-    width: 34px;
-    height: 34px;
-    font-size: 0.62rem;
+    min-width: 48px;
+    min-height: 48px;
+    width: 48px;
+    height: 48px;
+    font-size: 0.6rem;
   }
   .icon-btn-wide {
     width: auto;
-    padding: 0 8px;
+    min-width: 48px;
+    padding: 0 6px;
   }
   .tach-card {
     width: 122px;
@@ -894,30 +929,32 @@ button:focus-visible {
     gap: 8px;
   }
   .touch-btn {
-    width: 58px;
-    height: 58px;
-    font-size: 1.25rem;
+    width: 64px;
+    height: 56px;
+    min-width: 48px;
+    min-height: 48px;
+    font-size: 1.15rem;
     border-radius: 14px;
   }
   .touch-btn.gas {
     width: 64px;
     height: 66px;
-    font-size: 0.7rem;
-  }
-  .touch-btn.brake {
-    width: 56px;
-    height: 56px;
     font-size: 0.68rem;
   }
+  .touch-btn.brake {
+    width: 64px;
+    height: 56px;
+    font-size: 0.66rem;
+  }
   .touch-btn.drift {
-    width: 56px;
-    height: 46px;
-    font-size: 0.64rem;
+    width: 64px;
+    height: 48px;
+    font-size: 0.62rem;
   }
   .touch-btn.nitro {
     width: 64px;
-    height: 46px;
-    font-size: 0.66rem;
+    height: 48px;
+    font-size: 0.64rem;
   }
 }
 
@@ -927,8 +964,7 @@ button:focus-visible {
   inset: 0;
   display: grid;
   place-items: center;
-  background: rgba(4, 7, 14, 0.72);
-  backdrop-filter: blur(8px);
+  background: rgba(4, 7, 14, 0.86);
   padding: 16px;
   pointer-events: auto;
   z-index: 30;
@@ -998,11 +1034,13 @@ button:focus-visible {
   -webkit-appearance: none;
   appearance: none;
   flex: 1;
-  height: 6px;
+  height: 48px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
+  background: linear-gradient(rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.14))
+    center / 100% 6px no-repeat;
   accent-color: var(--accent-amber);
   cursor: pointer;
+  touch-action: pan-x;
 }
 
 .mixer-slider::-webkit-slider-thumb {
@@ -1061,10 +1099,15 @@ button:focus-visible {
 }
 
 .pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  min-height: 48px;
   border: 1px solid var(--panel-border);
   background: rgba(255, 255, 255, 0.06);
   border-radius: 8px;
-  padding: 5px 10px;
+  padding: 0 12px;
   font-size: 0.74rem;
   font-weight: 700;
 }
@@ -1131,7 +1174,7 @@ button:focus-visible {
 /* Zone Transition Banner */
 .zone-banner {
   position: absolute;
-  top: calc(74px + var(--safe-top));
+  top: calc(58px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   padding: 8px 20px;
@@ -1399,7 +1442,6 @@ button:focus-visible {
   border-radius: 18px;
   background: rgba(8, 13, 24, 0.9);
   border: 1px solid var(--panel-border);
-  backdrop-filter: blur(12px);
   pointer-events: auto;
   overflow: hidden;
 }
@@ -1412,6 +1454,7 @@ button:focus-visible {
 
 .garage-car-chip {
   text-align: left;
+  min-height: 48px;
   padding: 6px 8px;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -1451,6 +1494,10 @@ button:focus-visible {
 }
 
 .tab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
   padding: 6px 4px;
   border-radius: 8px;
   border: 1px solid var(--panel-border);
@@ -1821,11 +1868,13 @@ button:disabled {
   border: 1px solid rgba(45, 226, 255, 0.36);
   border-radius: 999px;
   padding: 5px 12px;
-  background: rgba(8, 16, 30, 0.72);
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  background: rgba(8, 16, 30, 0.86);
   color: rgba(226, 238, 252, 0.86);
   font-size: 0.7rem;
   letter-spacing: 0.05em;
-  backdrop-filter: blur(8px);
   transition: border-color 160ms ease, transform 120ms ease;
 }
 
@@ -1838,38 +1887,61 @@ button:disabled {
   transform: scale(0.96);
 }
 
-/* Gate 5 — 2-Stage Branded Launch Splash Screen (Logo -> Anil Pradhan Developer Spotlight) */
+/* Gate 5 - 2-Stage Branded Launch Splash Screen (non-skippable Logo -> Anil Pradhan developer spotlight) */
 .splash-overlay {
   position: fixed;
   inset: 0;
   z-index: 900;
   display: grid;
   place-items: center;
-  padding: calc(18px + var(--safe-top)) calc(22px + var(--safe-right)) calc(18px + var(--safe-bottom))
+  padding: calc(20px + var(--safe-top)) calc(22px + var(--safe-right)) calc(20px + var(--safe-bottom))
     calc(22px + var(--safe-left));
-  background: radial-gradient(circle at 30% 40%, #10203a 0%, #070b14 54%, #03050a 100%);
+  background:
+    radial-gradient(120% 90% at 18% 12%, #1a2038 0%, transparent 55%),
+    radial-gradient(120% 95% at 84% 88%, rgba(255, 140, 54, 0.16) 0%, transparent 56%),
+    linear-gradient(160deg, #0d1222 0%, #070b14 52%, #03050a 100%);
   pointer-events: auto;
   overflow: hidden;
-  transition: opacity 440ms ease, transform 440ms ease;
+  transition: opacity 360ms ease, transform 360ms ease;
+  isolation: isolate;
 }
 
 .splash-overlay.is-exiting {
   opacity: 0;
-  transform: scale(1.03);
+  transform: scale(1.025);
   pointer-events: none;
 }
 
 .splash-ambient {
   position: absolute;
-  inset: -20%;
+  inset: -22%;
   background:
-    radial-gradient(circle at 24% 38%, rgba(45, 226, 255, 0.16) 0%, transparent 40%),
-    radial-gradient(circle at 76% 62%, rgba(255, 156, 42, 0.14) 0%, transparent 42%);
+    radial-gradient(circle at 22% 34%, rgba(255, 180, 84, 0.16) 0%, transparent 38%),
+    radial-gradient(circle at 78% 66%, rgba(45, 226, 255, 0.08) 0%, transparent 42%),
+    repeating-conic-gradient(from 210deg at 50% 48%, rgba(255, 214, 140, 0.035) 0deg 6deg, transparent 6deg 18deg);
+  pointer-events: none;
+  animation: splashAmbientDrift 18s ease-in-out infinite alternate;
+}
+
+@keyframes splashAmbientDrift {
+  from {
+    transform: translate3d(-1.5%, -1%, 0) scale(1);
+  }
+  to {
+    transform: translate3d(1.5%, 1%, 0) scale(1.04);
+  }
+}
+
+.splash-vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at center, transparent 42%, rgba(2, 4, 9, 0.72) 100%);
   pointer-events: none;
 }
 
 .splash-stage {
   position: relative;
+  z-index: 1;
   grid-area: 1 / 1;
   display: flex;
   flex-direction: column;
@@ -1877,13 +1949,13 @@ button:disabled {
   justify-content: center;
   text-align: center;
   width: 100%;
-  max-width: 740px;
-  transition: opacity 420ms ease, transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
+  max-width: 760px;
+  transition: opacity 380ms ease, transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .splash-stage.is-hidden {
   opacity: 0;
-  transform: translateY(12px) scale(0.96);
+  transform: translateY(14px) scale(0.965);
   pointer-events: none;
 }
 
@@ -1893,13 +1965,38 @@ button:disabled {
 }
 
 .splash-emblem-wrap {
-  margin-bottom: 12px;
-  filter: drop-shadow(0 0 28px rgba(255, 156, 42, 0.35));
+  position: relative;
+  display: grid;
+  place-items: center;
+  margin-bottom: 14px;
+  filter: drop-shadow(0 0 30px rgba(255, 156, 42, 0.38));
+}
+
+.splash-emblem-halo {
+  position: absolute;
+  inset: -18%;
+  z-index: -1;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 180, 84, 0.24) 0%, transparent 66%);
+  pointer-events: none;
+  animation: splashHaloPulse 3.2s ease-in-out infinite;
+}
+
+@keyframes splashHaloPulse {
+  0%,
+  100% {
+    opacity: 0.7;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
 }
 
 .splash-wheel-spin {
   transform-origin: 60px 60px;
-  animation: splashWheelRotate 14s linear infinite;
+  animation: splashWheelRotate 18s linear infinite;
 }
 
 @keyframes splashWheelRotate {
@@ -1912,61 +2009,205 @@ button:disabled {
 }
 
 .splash-brand-eyebrow {
-  font-size: 0.72rem;
+  font-size: 0.7rem;
   font-weight: 800;
-  letter-spacing: 0.26em;
-  color: var(--accent-cyan);
-  margin-bottom: 6px;
+  letter-spacing: 0.36em;
+  text-indent: 0.36em;
+  color: #ffbe6a;
+  margin-bottom: 10px;
+  text-shadow: 0 0 18px rgba(255, 156, 42, 0.35);
 }
 
 .splash-brand-title {
-  font-size: clamp(2.2rem, 6.4vw, 3.8rem);
+  font-size: clamp(2.4rem, 6.6vw, 4rem);
   font-weight: 900;
-  line-height: 0.96;
-  letter-spacing: 0.08em;
+  line-height: 0.95;
+  letter-spacing: 0.09em;
+  text-indent: 0.09em;
   color: #f8fbff;
-  text-shadow: 0 8px 34px rgba(0, 0, 0, 0.7);
+  text-shadow: 0 10px 38px rgba(0, 0, 0, 0.72);
 }
 
 .splash-brand-title span {
-  color: var(--accent-amber);
+  background: linear-gradient(100deg, #ffd27a 0%, #ff9c2a 55%, #ff6b35 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 6px 22px rgba(255, 140, 54, 0.35));
+}
+
+.splash-brand-rule {
+  width: 68px;
+  height: 2px;
+  margin: 14px 0 10px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, rgba(255, 180, 84, 0.9), transparent);
 }
 
 .splash-brand-tagline {
-  margin-top: 8px;
-  font-size: 0.78rem;
-  letter-spacing: 0.2em;
-  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.34em;
+  text-indent: 0.34em;
+  color: rgba(244, 247, 251, 0.78);
+}
+
+.splash-route-strip {
+  margin-top: 12px;
+  max-width: 92%;
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  line-height: 1.7;
+  letter-spacing: 0.13em;
+  color: rgba(226, 234, 246, 0.46);
+}
+
+.splash-brand-footer {
+  margin-top: 10px;
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  letter-spacing: 0.32em;
+  text-indent: 0.32em;
+  color: rgba(255, 190, 106, 0.55);
+}
+
+.splash-logo-stage.is-active .splash-emblem-wrap {
+  animation: splashEmblemIn 620ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-logo-stage.is-active .splash-brand-eyebrow {
+  animation: splashFadeUp 560ms 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-logo-stage.is-active .splash-brand-title {
+  animation: splashFadeUp 560ms 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-logo-stage.is-active .splash-brand-rule {
+  animation: splashFadeUp 520ms 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-logo-stage.is-active .splash-brand-tagline {
+  animation: splashFadeUp 520ms 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-logo-stage.is-active .splash-route-strip {
+  animation: splashFadeUp 520ms 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-logo-stage.is-active .splash-progress {
+  animation: splashFadeUp 520ms 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-logo-stage.is-active .splash-brand-footer {
+  animation: splashFadeUp 520ms 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes splashEmblemIn {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.82) rotate(-8deg);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes splashFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .splash-dev-card {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: clamp(18px, 3.6vw, 38px);
   width: 100%;
   max-width: 680px;
-  padding: clamp(18px, 3vw, 28px) clamp(20px, 3.6vw, 34px);
-  border-radius: 22px;
-  background: linear-gradient(135deg, rgba(11, 20, 38, 0.9) 0%, rgba(9, 13, 24, 0.88) 100%);
-  border: 1px solid rgba(45, 226, 255, 0.32);
+  padding: clamp(20px, 3vw, 30px) clamp(20px, 3.6vw, 36px);
+  border-radius: 24px;
+  background: linear-gradient(140deg, rgba(20, 25, 42, 0.94) 0%, rgba(9, 13, 24, 0.92) 100%);
+  border: 1px solid rgba(255, 180, 84, 0.28);
   box-shadow:
-    0 24px 64px rgba(0, 0, 0, 0.72),
-    0 0 42px rgba(45, 226, 255, 0.14),
+    0 26px 68px rgba(0, 0, 0, 0.72),
+    0 0 46px rgba(255, 156, 42, 0.12),
     inset 0 1px 0 rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(14px);
   text-align: left;
+  overflow: hidden;
+}
+
+.splash-dev-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, rgba(255, 190, 106, 0.85), rgba(45, 226, 255, 0.45), transparent);
+  opacity: 0.85;
+}
+
+.splash-dev-card::after {
+  content: '';
+  position: absolute;
+  right: -70px;
+  top: -90px;
+  width: 220px;
+  height: 220px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 156, 42, 0.14) 0%, transparent 68%);
+  pointer-events: none;
+}
+
+.splash-dev-stage.is-active .splash-dev-card {
+  animation: splashCardIn 620ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes splashCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .splash-dev-photo-frame {
   position: relative;
+  z-index: 1;
   flex-shrink: 0;
-  width: clamp(118px, 24vw, 188px);
+  width: clamp(118px, 22vw, 184px);
   aspect-ratio: 4 / 5;
-  border-radius: 18px;
+  border-radius: 20px;
   padding: 3px;
-  background: linear-gradient(145deg, #2de2ff 0%, #3b6bff 48%, #ff9c2a 100%);
-  box-shadow: 0 14px 36px rgba(24, 120, 255, 0.35), 0 0 26px rgba(45, 226, 255, 0.28);
+  background: linear-gradient(150deg, #ffd27a 0%, #ff8a3d 48%, #d6a15a 100%);
+  box-shadow:
+    0 16px 38px rgba(0, 0, 0, 0.55),
+    0 0 28px rgba(255, 156, 42, 0.24);
+}
+
+.splash-dev-stage.is-active .splash-dev-photo-frame {
+  animation: splashPhotoIn 640ms 80ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes splashPhotoIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.94) rotate(-2deg);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
 }
 
 .splash-dev-photo {
@@ -1975,19 +2216,21 @@ button:disabled {
   height: 100%;
   object-fit: cover;
   object-position: center 22%;
-  border-radius: 15px;
+  border-radius: 17px;
   background: #0a101d;
 }
 
 .splash-photo-ring {
   position: absolute;
   inset: -7px;
-  border-radius: 22px;
-  border: 1px solid rgba(45, 226, 255, 0.24);
+  border-radius: 25px;
+  border: 1px solid rgba(255, 190, 106, 0.28);
   pointer-events: none;
 }
 
 .splash-dev-info {
+  position: relative;
+  z-index: 1;
   flex: 1;
   min-width: 0;
 }
@@ -1998,21 +2241,21 @@ button:disabled {
   padding: 4px 11px;
   border-radius: 999px;
   background: rgba(255, 156, 42, 0.16);
-  border: 1px solid rgba(255, 156, 42, 0.5);
-  color: var(--accent-amber);
-  font-size: 0.68rem;
+  border: 1px solid rgba(255, 180, 84, 0.5);
+  color: #ffbe6a;
+  font-size: 0.66rem;
   font-weight: 800;
-  letter-spacing: 0.2em;
+  letter-spacing: 0.22em;
   margin-bottom: 10px;
 }
 
 .splash-dev-name {
   margin: 0;
-  font-size: clamp(1.65rem, 4.4vw, 2.75rem);
+  font-size: clamp(1.7rem, 4.4vw, 2.8rem);
   font-weight: 900;
   line-height: 1.02;
   letter-spacing: 0.02em;
-  background: linear-gradient(100deg, #ffffff 0%, #e4f4ff 48%, #ffd070 100%);
+  background: linear-gradient(100deg, #ffffff 0%, #f2f7ff 44%, #ffd27a 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -2024,13 +2267,13 @@ button:disabled {
   margin-top: 10px;
   padding: 6px 14px;
   border-radius: 10px;
-  background: rgba(45, 226, 255, 0.15);
-  border: 1px solid rgba(45, 226, 255, 0.52);
-  color: var(--accent-cyan);
-  font-size: clamp(0.76rem, 1.8vw, 0.94rem);
+  background: rgba(45, 226, 255, 0.1);
+  border: 1px solid rgba(45, 226, 255, 0.34);
+  color: #8ceeff;
+  font-size: clamp(0.72rem, 1.8vw, 0.9rem);
   font-weight: 800;
-  letter-spacing: 0.16em;
-  box-shadow: 0 0 20px rgba(45, 226, 255, 0.2);
+  letter-spacing: 0.18em;
+  box-shadow: 0 0 20px rgba(45, 226, 255, 0.12);
 }
 
 .splash-dev-stack {
@@ -2058,23 +2301,61 @@ button:disabled {
   color: rgba(244, 247, 251, 0.82);
 }
 
-.splash-meta-chip.cyan {
-  border-color: rgba(45, 226, 255, 0.36);
-  color: var(--accent-cyan);
+.splash-meta-chip.accent {
+  border-color: rgba(255, 180, 84, 0.4);
+  color: #ffbe6a;
+}
+
+.splash-dev-stage.is-active .splash-dev-label {
+  animation: splashFadeUp 520ms 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-dev-stage.is-active .splash-dev-name {
+  animation: splashFadeUp 520ms 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-dev-stage.is-active .splash-dev-role {
+  animation: splashFadeUp 520ms 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-dev-stage.is-active .splash-dev-stack {
+  animation: splashFadeUp 520ms 370ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-dev-stage.is-active .splash-dev-meta {
+  animation: splashFadeUp 520ms 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-dev-stage.is-active .splash-dev-info .splash-progress {
+  animation: splashFadeUp 520ms 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-dev-caption {
+  margin-top: 16px;
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.26em;
+  text-indent: 0.26em;
+  color: rgba(226, 234, 246, 0.42);
+}
+
+.splash-dev-stage.is-active .splash-dev-caption {
+  animation: splashFadeUp 520ms 560ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .splash-progress {
-  margin-top: 18px;
-  width: min(240px, 72vw);
+  margin-top: 20px;
+  width: min(260px, 72vw);
   height: 3px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.1);
   overflow: hidden;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5);
 }
 
 .splash-progress.dev-progress {
   width: 100%;
-  margin-top: 14px;
+  margin-top: 16px;
 }
 
 .splash-progress-fill {
@@ -2082,15 +2363,16 @@ button:disabled {
   height: 100%;
   width: 0%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #ff9c2a 0%, #2de2ff 100%);
+  background: linear-gradient(90deg, #ff9c2a 0%, #ffd27a 60%, #ffb454 100%);
+  box-shadow: 0 0 12px rgba(255, 170, 70, 0.55);
 }
 
 .splash-logo-stage.is-active .logo-fill {
-  animation: splashFill 1.6s linear forwards;
+  animation: splashFill 1.85s linear forwards;
 }
 
 .splash-dev-stage.is-active .dev-fill {
-  animation: splashFill 2.5s linear forwards;
+  animation: splashFill 2.65s linear forwards;
 }
 
 @keyframes splashFill {
@@ -2102,55 +2384,163 @@ button:disabled {
   }
 }
 
-.splash-skip-btn {
+/* Only shown when replaying credits from the title screen; the launch intro has no skip/close. */
+.splash-close-btn {
   position: absolute;
+  z-index: 2;
   right: calc(20px + var(--safe-right));
-  bottom: calc(16px + var(--safe-bottom));
-  appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  bottom: calc(18px + var(--safe-bottom));
+  min-height: 48px;
+  padding: 0 22px;
   border-radius: 999px;
-  padding: 6px 14px;
-  background: rgba(8, 12, 22, 0.72);
-  color: rgba(244, 247, 251, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(8, 12, 22, 0.86);
+  color: rgba(244, 247, 251, 0.82);
+  font-family: inherit;
   font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  backdrop-filter: blur(8px);
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  cursor: pointer;
+  touch-action: manipulation;
 }
 
-.splash-skip-btn:active {
-  transform: scale(0.95);
+.splash-close-btn:hover {
+  border-color: rgba(255, 180, 84, 0.55);
+  color: #fff;
+}
+
+.splash-close-btn:active {
+  transform: scale(0.96);
+}
+
+@media (max-width: 560px) {
+  .splash-dev-card {
+    flex-direction: column;
+    gap: 16px;
+    padding: 18px;
+    text-align: center;
+  }
+  .splash-dev-photo-frame {
+    width: 128px;
+  }
+  .splash-dev-meta {
+    justify-content: center;
+  }
 }
 
 @media (max-height: 440px) {
-  .splash-dev-card {
-    padding: 14px 20px;
-    gap: 18px;
-    max-width: 600px;
+  .splash-overlay {
+    padding: calc(12px + var(--safe-top)) calc(18px + var(--safe-right)) calc(12px + var(--safe-bottom))
+      calc(18px + var(--safe-left));
   }
-  .splash-dev-photo-frame {
-    width: 112px;
-  }
-  .splash-dev-stack {
-    margin: 8px 0 6px;
+  .splash-emblem-wrap {
+    margin-bottom: 8px;
   }
   .splash-emblem-svg {
     width: 88px;
     height: 88px;
   }
+  .splash-brand-eyebrow {
+    font-size: 0.62rem;
+    margin-bottom: 6px;
+  }
   .splash-brand-title {
-    font-size: 2.2rem;
+    font-size: 2.05rem;
+  }
+  .splash-brand-rule {
+    margin: 8px 0 6px;
+  }
+  .splash-brand-tagline {
+    font-size: 0.68rem;
+  }
+  .splash-route-strip,
+  .splash-brand-footer {
+    display: none;
+  }
+  .splash-logo-stage .splash-progress {
+    margin-top: 12px;
+  }
+  .splash-dev-card {
+    padding: 12px 18px;
+    gap: 16px;
+    max-width: 620px;
+    border-radius: 18px;
+  }
+  .splash-dev-photo-frame {
+    width: 92px;
+    border-radius: 14px;
+    padding: 2px;
+  }
+  .splash-dev-photo {
+    border-radius: 12px;
+  }
+  .splash-photo-ring {
+    inset: -4px;
+    border-radius: 17px;
+  }
+  .splash-dev-label {
+    margin-bottom: 5px;
+    padding: 2px 9px;
+    font-size: 0.58rem;
+  }
+  .splash-dev-name {
+    font-size: 1.45rem;
+  }
+  .splash-dev-role {
+    margin-top: 6px;
+    padding: 3px 10px;
+    font-size: 0.66rem;
+  }
+  .splash-dev-stack {
+    margin: 6px 0 5px;
+    font-size: 0.68rem;
+  }
+  .splash-dev-meta {
+    gap: 6px;
+  }
+  .splash-meta-chip {
+    padding: 2px 8px;
+    font-size: 0.58rem;
+  }
+  .splash-progress.dev-progress {
+    margin-top: 9px;
+  }
+  .splash-dev-caption {
+    display: none;
+  }
+  .splash-close-btn {
+    right: calc(14px + var(--safe-right));
+    bottom: calc(10px + var(--safe-bottom));
+    min-height: 48px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .splash-wheel-spin {
-    animation: none;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .splash-wheel-spin,
+  .route-pulse,
+  .pin-ring,
+  .phone-frame {
+    animation: none !important;
   }
   .splash-overlay,
   .splash-stage {
     transition-duration: 0.01ms;
   }
+}
+
+/* Hidden tab / backgrounded WebView: stop compositor-driven CSS animations until visible again. */
+html.app-hidden *,
+html.app-hidden *::before,
+html.app-hidden *::after {
+  animation-play-state: paused !important;
 }
 
 /* Mobile On-Foot Explorer Virtual Analog Joystick + RUN/ENTER */
@@ -2159,13 +2549,12 @@ button:disabled {
   width: 122px;
   height: 122px;
   border-radius: 50%;
-  background: rgba(8, 14, 26, 0.56);
+  background: rgba(8, 14, 26, 0.78);
   border: 2px solid rgba(45, 226, 255, 0.36);
   box-shadow: inset 0 0 22px rgba(45, 226, 255, 0.12), 0 8px 24px rgba(0, 0, 0, 0.45);
   display: grid;
   place-items: center;
   touch-action: none;
-  backdrop-filter: blur(8px);
 }
 
 .explorer-joy-base.active {

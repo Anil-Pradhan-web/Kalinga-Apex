@@ -19,7 +19,7 @@ export const GAME_MODES: readonly ModeMeta[] = [
     description: 'Continuous 6-zone Odisha race vs 5 AI rivals + traffic',
     hasAiRivals: true,
     hasTraffic: true,
-    trafficDensityScale: 0.9,
+    trafficDensityScale: 0.65,
     isEndless: false,
   },
   {
@@ -29,7 +29,7 @@ export const GAME_MODES: readonly ModeMeta[] = [
     description: 'Single-zone sprint vs 5 AI rivals + Odisha traffic',
     hasAiRivals: true,
     hasTraffic: true,
-    trafficDensityScale: 0.95,
+    trafficDensityScale: 0.7,
     isEndless: false,
   },
   {
@@ -49,7 +49,7 @@ export const GAME_MODES: readonly ModeMeta[] = [
     description: 'Chain drifts before the sector timer runs out for multipliers',
     hasAiRivals: false,
     hasTraffic: true,
-    trafficDensityScale: 0.45,
+    trafficDensityScale: 0.3,
     isEndless: false,
   },
   {
@@ -59,7 +59,7 @@ export const GAME_MODES: readonly ModeMeta[] = [
     description: 'Weave dense looping Odisha traffic for max score & streak',
     hasAiRivals: false,
     hasTraffic: true,
-    trafficDensityScale: 1.0,
+    trafficDensityScale: 0.85,
     isEndless: true,
   },
 ];

@@ -42,14 +42,26 @@ export interface InterpolatedGhostPose {
   active: boolean;
 }
 
-export function sampleGhostReplay(samples: readonly GhostSample[] | undefined, timeSec: number): InterpolatedGhostPose {
+export function sampleGhostReplay(
+  samples: readonly GhostSample[] | undefined,
+  timeSec: number,
+  out: InterpolatedGhostPose = { s: 0, d: 0, yawRel: 0, active: false }
+): InterpolatedGhostPose {
   if (!samples || samples.length < 2) {
-    return { s: 0, d: 0, yawRel: 0, active: false };
+    out.s = 0;
+    out.d = 0;
+    out.yawRel = 0;
+    out.active = false;
+    return out;
   }
   const timeMs = timeSec * 1000;
   const last = samples[samples.length - 1];
   if (timeMs >= last[0]) {
-    return { s: last[1], d: last[2], yawRel: last[3] / 1000, active: false };
+    out.s = last[1];
+    out.d = last[2];
+    out.yawRel = last[3] / 1000;
+    out.active = false;
+    return out;
   }
 
   // Binary search bracket
@@ -65,10 +77,9 @@ export function sampleGhostReplay(samples: readonly GhostSample[] | undefined, t
   const span = Math.max(1, b[0] - a[0]);
   const t = Math.max(0, Math.min(1, (timeMs - a[0]) / span));
 
-  return {
-    s: lerp(a[1], b[1], t),
-    d: lerp(a[2], b[2], t),
-    yawRel: lerp(a[3], b[3], t) / 1000,
-    active: true,
-  };
+  out.s = lerp(a[1], b[1], t);
+  out.d = lerp(a[2], b[2], t);
+  out.yawRel = lerp(a[3], b[3], t) / 1000;
+  out.active = true;
+  return out;
 }

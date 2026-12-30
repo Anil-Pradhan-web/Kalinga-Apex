@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { CarSpec, VehiclePhysicsState } from '../core/types';
-import type { SplineTrack } from '../world/splineTrack';
+import type { SplineSample, SplineTrack } from '../world/splineTrack';
 import { buildAiRivalProxy, getSharedVehicleAoTextures } from './trafficBuilder';
 import type { TrafficSlot } from './trafficPool';
 import { clamp, damp, mpsToKmh } from '../utils/math';
@@ -37,8 +37,19 @@ const RACING_LANES = [-4.5, -1.75, 1.75, 4.5] as const;
 export class AiRivalManager {
   readonly group = new THREE.Group();
   private rivals: AiRival[] = [];
+  private sampleScratch: SplineSample | null = null;
   private readonly basisMat = new THREE.Matrix4();
   private readonly tmpFwd = new THREE.Vector3();
+  private readonly radarDotPool: RadarDot[] = [];
+  private readonly rearRadarDots: RadarDot[] = [];
+  private readonly updateResult: AiUpdateResult = {
+    position: 1,
+    totalRacers: 1,
+    inSlipstream: false,
+    hitImpulse: 0,
+    passByIntensity: 0,
+    rearRadarDots: this.rearRadarDots,
+  };
 
   spawn(catalog: readonly CarSpec[], playerCarId: string, startS: number, active: boolean): void {
     this.clear();
@@ -98,12 +109,14 @@ export class AiRivalManager {
     let inSlipstream = false;
     let hitImpulse = 0;
     let passByIntensity = 0;
-    const rearRadarDots: RadarDot[] = [];
+    const rearRadarDots = this.rearRadarDots;
+    let radarCount = 0;
+    const sampleScratch = this.sampleScratch ?? (this.sampleScratch = track.getSample(0));
 
     for (const r of this.rivals) {
       if (r.hitCooldown > 0) r.hitCooldown = Math.max(0, r.hitCooldown - dt);
 
-      const sample = track.getSample(r.s);
+      const sample = track.getSample(r.s, sampleScratch);
       if (allowMovement) {
         // Curve-speed anticipation + mild rubber-banding keeps packs exciting without teleporting
         const curveLimitMps = clamp(102 - Math.abs(sample.curvature) * 18500, 44, 98);
@@ -152,12 +165,15 @@ export class AiRivalManager {
         inSlipstream = true;
       }
 
-      // Rear-view radar indicator dots for approaching rivals behind player
+      // Rear-view radar indicator dots for approaching rivals behind player (pooled objects)
       if (ds < -2.0 && ds > -65.0) {
-        rearRadarDots.push({
-          lateralNorm: clamp((r.d - player.d) / 8.0, -1, 1),
-          proximity: clamp(1 + ds / 65.0, 0.15, 1.0),
-        });
+        const dot =
+          this.radarDotPool[radarCount] ??
+          (this.radarDotPool[radarCount] = { lateralNorm: 0, proximity: 0 });
+        dot.lateralNorm = clamp((r.d - player.d) / 8.0, -1, 1);
+        dot.proximity = clamp(1 + ds / 65.0, 0.15, 1.0);
+        rearRadarDots[radarCount] = dot;
+        radarCount += 1;
       }
 
       // Doppler pass-by when overtaking rival closely
@@ -179,14 +195,15 @@ export class AiRivalManager {
       }
     }
 
-    return {
-      position: racersAhead + 1,
-      totalRacers: this.rivals.length + 1,
-      inSlipstream,
-      hitImpulse,
-      passByIntensity,
-      rearRadarDots,
-    };
+    rearRadarDots.length = radarCount;
+    const result = this.updateResult;
+    result.position = racersAhead + 1;
+    result.totalRacers = this.rivals.length + 1;
+    result.inSlipstream = inSlipstream;
+    result.hitImpulse = hitImpulse;
+    result.passByIntensity = passByIntensity;
+    result.rearRadarDots = rearRadarDots;
+    return result;
   }
 
   dispose(): void {

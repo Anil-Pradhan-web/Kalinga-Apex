@@ -353,6 +353,114 @@ export function createRoadTextureBundle(anisotropy: number): RoadTextureBundle {
   };
 }
 
+export type RoadMarkingStyle = 'urban' | 'coastal' | 'dam';
+
+/**
+ * Zone-specific weathered asphalt markings (u = across deck 0..1, v = along road).
+ * Keeps one compact 512px tile per road character while breaking the uniform expressway look.
+ */
+export function createRoadVariantTexture(
+  style: RoadMarkingStyle,
+  anisotropy: number
+): THREE.CanvasTexture {
+  const w = 512;
+  const h = 512;
+  const rng = createRng(style === 'urban' ? 4101 : style === 'coastal' ? 4202 : 4303);
+  const [canvas, ctx] = makeCanvas(w, h);
+
+  const base = style === 'urban' ? '#2c3036' : style === 'coastal' ? '#3a3e43' : '#363b40';
+  ctx.fillStyle = base;
+  ctx.fillRect(0, 0, w, h);
+
+  // Faded patch repairs / resurfacing seams (typical Indian highway maintenance)
+  for (let i = 0; i < 22; i++) {
+    const tone = rng.int(32, 76);
+    ctx.fillStyle = `rgba(${tone}, ${tone + 2}, ${tone + 5}, ${rng.range(0.12, 0.3).toFixed(2)})`;
+    ctx.fillRect(rng.range(-40, w), rng.range(0, h), rng.range(28, 110), rng.range(18, 90));
+  }
+
+  // Longitudinal tire wear bands (two per lane)
+  const laneCenters = [0.125, 0.375, 0.625, 0.875];
+  for (const c of laneCenters) {
+    for (const off of [-0.04, 0.04]) {
+      const x = (c + off) * w;
+      const g = ctx.createLinearGradient(x - 18, 0, x + 18, 0);
+      g.addColorStop(0, 'rgba(10,12,16,0)');
+      g.addColorStop(0.5, style === 'coastal' ? 'rgba(26,28,32,0.34)' : 'rgba(10,12,16,0.44)');
+      g.addColorStop(1, 'rgba(10,12,16,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x - 18, 0, 36, h);
+    }
+  }
+
+  // Hairline cracks and tar snake seams
+  ctx.strokeStyle = 'rgba(12, 14, 18, 0.42)';
+  ctx.lineWidth = 1.6;
+  for (let i = 0; i < 14; i++) {
+    let cx = rng.range(0, w);
+    let cy = rng.range(0, h);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    for (let k = 0; k < 6; k++) {
+      cx += rng.range(-18, 18);
+      cy += rng.range(8, 28);
+      ctx.lineTo(cx, cy);
+    }
+    ctx.stroke();
+  }
+
+  // Aggregate micro speckle
+  const img = ctx.getImageData(0, 0, w, h);
+  const px = img.data;
+  for (let i = 0; i < w * h; i++) {
+    const g = (rng.next() - 0.5) * 18;
+    const idx = i * 4;
+    px[idx] = Math.max(0, Math.min(255, px[idx] + g));
+    px[idx + 1] = Math.max(0, Math.min(255, px[idx + 1] + g));
+    px[idx + 2] = Math.max(0, Math.min(255, px[idx + 2] + g));
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Edge lines with wear gaps
+  const edgeAlpha = style === 'urban' ? 0.78 : 0.68;
+  ctx.fillStyle = `rgba(226, 229, 232, ${edgeAlpha})`;
+  for (let y = 0; y < h; y += 64) {
+    const gap = rng.next() > 0.86 ? 18 : 0;
+    ctx.fillRect(12, y + gap, 7, 64 - gap);
+    ctx.fillRect(w - 19, y + gap, 7, 64 - gap);
+  }
+
+  // Center double yellow line (worn paint)
+  ctx.fillStyle = style === 'urban' ? 'rgba(226, 178, 52, 0.86)' : 'rgba(224, 186, 76, 0.74)';
+  if (style === 'urban') {
+    ctx.fillRect(w * 0.5 - 8, 0, 5, h);
+    ctx.fillRect(w * 0.5 + 3, 0, 5, h);
+  } else {
+    for (let y = 0; y < h; y += 128) {
+      ctx.fillRect(w * 0.5 - 7, y + 8, 5, 96);
+      ctx.fillRect(w * 0.5 + 2, y + 8, 5, 96);
+    }
+  }
+
+  // Lane dividers: dashed white on urban/coastal, sparse on dam crest
+  ctx.fillStyle = 'rgba(220, 225, 230, 0.74)';
+  const dashLen = style === 'dam' ? 42 : 78;
+  const dashGap = style === 'dam' ? 110 : 62;
+  for (let y = 0; y < h; y += dashLen + dashGap) {
+    ctx.fillRect(w * 0.25 - 3, y + 12, 6, dashLen);
+    ctx.fillRect(w * 0.75 - 3, y + 12, 6, dashLen);
+  }
+
+  // Scuff loss over markings so they read like real worn paint, not stickers
+  for (let i = 0; i < 520; i++) {
+    const laneX = rng.pick([15, w - 16, w * 0.25, w * 0.75, w * 0.5 - 6, w * 0.5 + 6]);
+    ctx.fillStyle = `rgba(46, 50, 55, ${rng.range(0.18, 0.42).toFixed(2)})`;
+    ctx.fillRect(laneX + rng.range(-5, 5), rng.range(0, h), rng.range(1, 4), rng.range(2, 6));
+  }
+
+  return configureTexture(canvas, true, anisotropy);
+}
+
 export function createHeadlightPoolTexture(): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(128, 256);
   ctx.clearRect(0, 0, 128, 256);
@@ -616,4 +724,325 @@ export function createGantryTexture(spec: ZoneGantrySpec, anisotropy: number): T
   texture.anisotropy = anisotropy;
   texture.needsUpdate = true;
   return texture;
+}
+
+export function createHiFiGlassFacadeTexture(anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256, 256);
+  const rng = createRng(9201);
+
+  const bg = ctx.createLinearGradient(0, 0, 0, 256);
+  bg.addColorStop(0, '#0d1b36');
+  bg.addColorStop(0.5, '#13284f');
+  bg.addColorStop(1, '#091224');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle vertical curtain-wall specular streak reflecting warm dusk sky / interior lights
+  const sheen = ctx.createLinearGradient(0, 0, 256, 0);
+  sheen.addColorStop(0, 'rgba(45,226,255,0.03)');
+  sheen.addColorStop(0.32, 'rgba(45,226,255,0.18)');
+  sheen.addColorStop(0.55, 'rgba(255,61,200,0.08)');
+  sheen.addColorStop(1, 'rgba(45,226,255,0.04)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, 256, 256);
+
+  const rows = 16;
+  const cols = 12;
+  const cellW = 256 / cols;
+  const cellH = 256 / rows;
+
+  for (let r = 0; r < rows; r++) {
+    const floorLit = rng.next() > 0.35;
+    for (let c = 0; c < cols; c++) {
+      const x = c * cellW + 2;
+      const y = r * cellH + 3;
+      const litRoll = rng.next();
+      if (floorLit && litRoll > 0.42) {
+        ctx.fillStyle =
+          litRoll > 0.84
+            ? 'rgba(255, 214, 150, 0.8)'
+            : litRoll > 0.62
+              ? 'rgba(255, 232, 196, 0.72)'
+              : 'rgba(190, 212, 236, 0.46)';
+      } else {
+        ctx.fillStyle = 'rgba(18, 34, 62, 0.86)';
+      }
+      ctx.fillRect(x, y, cellW - 4, cellH - 6);
+    }
+    // Crisp dark horizontal aluminum spandrel band
+    ctx.fillStyle = '#060c18';
+    ctx.fillRect(0, r * cellH, 256, 2.5);
+  }
+
+  // Fine vertical curtain-wall mullions
+  ctx.fillStyle = 'rgba(5, 10, 20, 0.72)';
+  for (let c = 0; c <= cols; c++) {
+    ctx.fillRect(c * cellW - 0.75, 0, 1.5, 256);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = anisotropy;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+export interface SignboardAtlasSpec {
+  label: string;
+  subLabel: string;
+  bg: string;
+  fg: string;
+  accent: string;
+}
+
+/** 16 roadside shop signboards (4x4 grid, English + Odia where helpful). */
+export const SIGNBOARD_TILES: readonly SignboardAtlasSpec[] = [
+  { label: 'MAA TARA HOTEL', subLabel: 'ଭାରତୀୟ ଖାଦ୍ୟ • VEG & NON-VEG', bg: '#c9251d', fg: '#fff4dc', accent: '#f4c542' },
+  { label: 'SILK CITY SAREES', subLabel: 'ସିଲ୍କ ସାରୀ • HANDLOOM', bg: '#1c4f8a', fg: '#fdf6e3', accent: '#e8b93a' },
+  { label: 'BALAJI MEDICAL', subLabel: 'ଔଷଧ ଭଣ୍ଡାର • 24 HRS', bg: '#f4f4f0', fg: '#1f7a3e', accent: '#1f7a3e' },
+  { label: 'GOPALPUR TEA STALL', subLabel: 'ଚା ଓ ଜଳଖିଆ', bg: '#e8b422', fg: '#2a1a0c', accent: '#8a2f1d' },
+  { label: 'SHREE GANESH STORES', subLabel: 'କିରାଣା ଦୋକାନ • GROCERY', bg: '#1f7a4c', fg: '#fff8dc', accent: '#f2c94c' },
+  { label: 'SRI KRISHNA SWEETS', subLabel: 'ମିଠା ଘର • CHHENA PODA', bg: '#f6e7c8', fg: '#8a2f1d', accent: '#c9251d' },
+  { label: 'ODIA DHABA', subLabel: 'ଘରୋଇ ଖାଦ୍ୟ • FRESH FISH THALI', bg: '#7a2f1d', fg: '#ffe9b8', accent: '#e2ac1f' },
+  { label: 'GANJAM GRAMYA BANK', subLabel: 'ଗଞ୍ଜାମ ଗ୍ରାମ୍ୟ ବ୍ୟାଙ୍କ', bg: '#1a4e8f', fg: '#ffffff', accent: '#f2c94c' },
+  { label: 'MOBILE RECHARGE', subLabel: 'ରିଚାର୍ଜ • ACCESSORIES', bg: '#2b6fd6', fg: '#ffffff', accent: '#ffd23f' },
+  { label: 'FRESH FISH MARKET', subLabel: 'ସଜା ମାଛ ଘର', bg: '#1c7f9c', fg: '#faffff', accent: '#c9251d' },
+  { label: 'COCONUT WATER', subLabel: 'ଡାବ ପଣସ • TENDER COCONUT', bg: '#2f8b45', fg: '#fffde8', accent: '#e8b422' },
+  { label: 'AUTO STAND', subLabel: 'ଅଟୋ ଷ୍ଟାଣ୍ଡ • 24 HRS', bg: '#f0b924', fg: '#1a1a1a', accent: '#1a1a1a' },
+  { label: 'ROYAL TAILORS', subLabel: 'ସିଲାଇ ଘର • FABRICS', bg: '#4a2d6b', fg: '#fff3d6', accent: '#f4c542' },
+  { label: 'TATA MOTORS SERVICE', subLabel: 'ଗାଡ଼ି ମରାମତି • SPARES', bg: '#1e3d6b', fg: '#ffffff', accent: '#d93b2b' },
+  { label: 'FISHING NET SUPPLY', subLabel: 'ଜାଲ ଓ ଦଉଡ଼ି', bg: '#2d5f66', fg: '#f4f1e4', accent: '#e0a526' },
+  { label: 'HOTEL SAGAR', subLabel: 'ଲଜ • AC ROOMS', bg: '#8a1f2f', fg: '#ffe9c9', accent: '#e8b93a' },
+];
+
+export function createSignboardAtlasTexture(anisotropy: number): THREE.CanvasTexture {
+  const cols = 4;
+  const rows = 4;
+  const tileW = 256;
+  const tileH = 128;
+  const [canvas, ctx] = makeCanvas(cols * tileW, rows * tileH);
+  ctx.fillStyle = '#1b1d20';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  for (let i = 0; i < SIGNBOARD_TILES.length; i++) {
+    const spec = SIGNBOARD_TILES[i];
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const x = col * tileW;
+    const y = row * tileH;
+
+    ctx.fillStyle = spec.bg;
+    ctx.fillRect(x, y, tileW, tileH);
+    // Frame + accent band
+    ctx.fillStyle = spec.accent;
+    ctx.fillRect(x + 4, y + 4, tileW - 8, 7);
+    ctx.fillRect(x + 4, y + tileH - 13, tileW - 8, 9);
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.fillRect(x, y, 4, tileH);
+    ctx.fillRect(x + tileW - 4, y, 4, tileH);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = spec.fg;
+    const labelSize = spec.label.length > 18 ? 25 : 30;
+    ctx.font = `800 ${labelSize}px "Segoe UI", "Arial Black", Arial, sans-serif`;
+    // Shrink width to fit tile
+    const maxW = tileW - 26;
+    let fontSize = labelSize;
+    while (ctx.measureText(spec.label).width > maxW && fontSize > 15) {
+      fontSize -= 2;
+      ctx.font = `800 ${fontSize}px "Segoe UI", "Arial Black", Arial, sans-serif`;
+    }
+    ctx.fillText(spec.label, x + tileW / 2, y + 54);
+    ctx.font = '600 18px "Nirmala UI", "Segoe UI", Arial, sans-serif';
+    ctx.fillText(spec.subLabel, x + tileW / 2, y + 92, maxW - 4);
+
+    // Slight grime streak + corner bolts so boards read installed, not printed stickers
+    const grime = ctx.createLinearGradient(x, y, x, y + tileH);
+    grime.addColorStop(0, 'rgba(0,0,0,0)');
+    grime.addColorStop(1, 'rgba(0,0,0,0.2)');
+    ctx.fillStyle = grime;
+    ctx.fillRect(x, y, tileW, tileH);
+    ctx.fillStyle = 'rgba(230,230,230,0.5)';
+    for (const [bx, by] of [
+      [x + 10, y + 14],
+      [x + tileW - 10, y + 14],
+      [x + 10, y + tileH - 16],
+      [x + tileW - 10, y + tileH - 16],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(bx, by, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** 8-tile Indian traffic sign / destination board atlas (4x2 grid). */
+export function createTrafficSignAtlasTexture(anisotropy: number): THREE.CanvasTexture {
+  const tile = 128;
+  const cols = 4;
+  const rows = 2;
+  const [canvas, ctx] = makeCanvas(cols * tile, rows * tile);
+  ctx.fillStyle = '#22262b';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const drawCircleSign = (idx: number, text: string, ring = '#c9251d', bg = '#f7f5ee') => {
+    const x = (idx % cols) * tile + tile / 2;
+    const y = Math.floor(idx / cols) * tile + tile / 2;
+    ctx.fillStyle = bg;
+    ctx.fillRect(x - tile / 2, y - tile / 2, tile, tile);
+    ctx.beginPath();
+    ctx.arc(x, y, 54, 0, Math.PI * 2);
+    ctx.fillStyle = ring;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y, 39, 0, Math.PI * 2);
+    ctx.fillStyle = '#f7f5ee';
+    ctx.fill();
+    ctx.fillStyle = '#141414';
+    ctx.font = '800 40px "Segoe UI", Arial, sans-serif';
+    ctx.fillText(text, x, y + 2);
+  };
+
+  drawCircleSign(0, '60');
+  drawCircleSign(1, '80');
+
+  // Tile 2: Keep Left (blue circle, white down-left arrow)
+  {
+    const x = 2 * tile + tile / 2;
+    const y = tile / 2;
+    ctx.fillStyle = '#f7f5ee';
+    ctx.fillRect(2 * tile, 0, tile, tile);
+    ctx.beginPath();
+    ctx.arc(x, y, 54, 0, Math.PI * 2);
+    ctx.fillStyle = '#1e5fb4';
+    ctx.fill();
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(-Math.PI / 4);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(-5, -32, 10, 54);
+    ctx.beginPath();
+    ctx.moveTo(0, 36);
+    ctx.lineTo(-20, 10);
+    ctx.lineTo(20, 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Tile 3: No Overtaking (red ring + two simplified cars side by side)
+  {
+    const x = 3 * tile + tile / 2;
+    const y = tile / 2;
+    ctx.fillStyle = '#f7f5ee';
+    ctx.fillRect(3 * tile, 0, tile, tile);
+    ctx.beginPath();
+    ctx.arc(x, y, 54, 0, Math.PI * 2);
+    ctx.fillStyle = '#c9251d';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y, 39, 0, Math.PI * 2);
+    ctx.fillStyle = '#f7f5ee';
+    ctx.fill();
+    ctx.fillStyle = '#1a1a1a';
+    ctx.fillRect(x - 26, y - 6, 22, 16);
+    ctx.fillRect(x - 2, y - 20, 22, 16);
+    ctx.fillStyle = '#c9251d';
+    ctx.fillRect(x - 30, y + 14, 26, 5);
+    ctx.fillRect(x - 2, y + 0, 26, 5);
+  }
+
+  const drawWarningTriangle = (idx: number, glyph: 'ped' | 'cattle') => {
+    const tx = (idx % cols) * tile;
+    const ty = Math.floor(idx / cols) * tile;
+    const cx = tx + tile / 2;
+    const cy = ty + tile / 2 + 4;
+    ctx.fillStyle = '#f7f5ee';
+    ctx.fillRect(tx, ty, tile, tile);
+    ctx.beginPath();
+    ctx.moveTo(cx, ty + 12);
+    ctx.lineTo(tx + 112, ty + 110);
+    ctx.lineTo(tx + 16, ty + 110);
+    ctx.closePath();
+    ctx.fillStyle = '#d4a017';
+    ctx.fill();
+    ctx.lineWidth = 9;
+    ctx.strokeStyle = '#161616';
+    ctx.stroke();
+    ctx.fillStyle = '#161616';
+    if (glyph === 'ped') {
+      ctx.beginPath();
+      ctx.arc(cx, cy - 8, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillRect(cx - 6, cy, 12, 24);
+      ctx.fillRect(cx - 16, cy + 4, 10, 6);
+      ctx.fillRect(cx + 6, cy + 4, 10, 6);
+      ctx.fillRect(cx - 12, cy + 24, 8, 20);
+      ctx.fillRect(cx + 4, cy + 24, 8, 20);
+    } else {
+      // Stylised cattle silhouette
+      ctx.fillRect(cx - 26, cy + 2, 46, 20);
+      ctx.fillRect(cx + 14, cy - 8, 16, 16);
+      ctx.fillRect(cx - 22, cy + 22, 7, 20);
+      ctx.fillRect(cx + 6, cy + 22, 7, 20);
+      ctx.fillRect(cx - 32, cy - 6, 5, 16);
+    }
+  };
+  drawWarningTriangle(4, 'ped');
+  drawWarningTriangle(5, 'cattle');
+
+  // Tile 6: Green destination board (GOPALPUR 15 km)
+  {
+    const tx = 2 * tile;
+    const ty = tile;
+    ctx.fillStyle = '#17613c';
+    ctx.fillRect(tx, ty, tile, tile);
+    ctx.strokeStyle = '#f4f7f2';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(tx + 8, ty + 12, tile - 16, tile - 24);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 22px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('GOPALPUR', tx + tile / 2, ty + 48);
+    ctx.font = '700 20px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('15 km', tx + tile / 2, ty + 84);
+  }
+
+  // Tile 7: NH-16 shield
+  {
+    const tx = 3 * tile;
+    const ty = tile;
+    ctx.fillStyle = '#f7f5ee';
+    ctx.fillRect(tx, ty, tile, tile);
+    ctx.beginPath();
+    ctx.moveTo(tx + 24, ty + 18);
+    ctx.lineTo(tx + 104, ty + 18);
+    ctx.lineTo(tx + 104, ty + 64);
+    ctx.quadraticCurveTo(tx + 94, ty + 104, tx + 64, ty + 116);
+    ctx.quadraticCurveTo(tx + 34, ty + 104, tx + 24, ty + 64);
+    ctx.closePath();
+    ctx.fillStyle = '#f2c230';
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#1c1c1c';
+    ctx.stroke();
+    ctx.fillStyle = '#141414';
+    ctx.font = '800 40px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('NH 16', tx + 64, ty + 66, 78);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
 }

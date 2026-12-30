@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import './styles/main.css';
 import { FixedTimestepLoop } from './core/gameLoop';
+import { PerformanceTelemetry } from './core/perfTelemetry';
 import { createInitialVehicleState, stepVehiclePhysics } from './core/physics';
+import { copyVehicleState, interpolateVehicleState } from './core/vehiclePose';
 import { QUALITY_PRESETS, resolveSafeAnisotropy } from './core/qualityPresets';
+import { AdaptiveQualityGovernor } from './core/adaptiveQuality';
 import {
   getCarCustomization,
   getCarUpgrades,
@@ -11,9 +14,12 @@ import {
   saveSettings,
 } from './core/storage';
 import type {
+  ControlInput,
   GameModeId,
   GamePhase,
   GhostSample,
+  QualityPreset,
+  QualityPresetId,
   SceneMode,
   StoredSettings,
   VehiclePhysicsState,
@@ -39,12 +45,13 @@ import {
   getModeMeta,
   getTimeTrialMedals,
 } from './modes/modeConfig';
-import { GhostRecorder, sampleGhostReplay } from './modes/ghost';
-import { CAMERA_MODE_ORDER, CameraRig } from './cameras/cameraRig';
+import { GhostRecorder, sampleGhostReplay, type InterpolatedGhostPose } from './modes/ghost';
+import { getEndlessWrapTargetS } from './modes/endless';
+import { CAMERA_MODE_ORDER, CameraRig, type CameraUpdateContext } from './cameras/cameraRig';
 import { ExplorerCharacter } from './player/explorer';
 import { EngineAudioRig } from './audio/engineSynth';
 import { InputController } from './ui/controls';
-import { MotorsportHud } from './ui/hud';
+import { MotorsportHud, type HudFrameState } from './ui/hud';
 import { createOdishaMapOverlay } from './ui/mapScreen';
 import { createGarageOverlay } from './ui/garageScreen';
 import {
@@ -56,6 +63,7 @@ import {
 } from './ui/overlays';
 import { createLaunchSplash, type SplashScreenController } from './ui/splashScreen';
 import { pulseHaptic, setHapticsEnabled } from './utils/haptics';
+import type { RoadQuery } from './core/physics';
 import { clamp, mpsToKmh } from './utils/math';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
@@ -65,10 +73,21 @@ if (!canvas || !uiRoot) {
   throw new Error('Required DOM containers (#game-canvas, #ui-root) are missing.');
 }
 
+const FIXED_HZ = 60;
+const FIXED_DT = 1 / FIXED_HZ;
+const MAX_FRAME_DT = 0.1;
+const MAX_SUB_STEPS = 3;
+const perf = new PerformanceTelemetry();
+
 const settings: StoredSettings = loadSettings();
 setHapticsEnabled(settings.assists.haptics);
 
-let activePreset = QUALITY_PRESETS[settings.quality];
+let activePreset: QualityPreset = QUALITY_PRESETS[settings.quality];
+let storedQualityTarget: QualityPresetId = settings.quality;
+let adaptiveQualityOverride: QualityPresetId | null = null;
+const adaptiveQuality = new AdaptiveQualityGovernor(settings.quality);
+const PARTICLE_POOL_CAPACITY = 140;
+const PARTICLE_MIN_BUDGET = 48;
 
 // Single WebGLRenderer shared across Race scene and Garage showroom scene.
 const renderer = new THREE.WebGLRenderer({
@@ -104,7 +123,10 @@ scene.add(roadWorld.group);
 const landmarks = buildZoneLandmarks(track, textures, activePreset, safeAnisotropy);
 scene.add(landmarks.group);
 
-const particles = new ParticlePool(Math.max(48, Math.round(140 * activePreset.particleBudget)));
+const particles = new ParticlePool(PARTICLE_POOL_CAPACITY);
+particles.setActiveCount(
+  Math.max(PARTICLE_MIN_BUDGET, Math.min(PARTICLE_POOL_CAPACITY, Math.round(PARTICLE_POOL_CAPACITY * activePreset.particleBudget)))
+);
 scene.add(particles.mesh);
 
 let trafficPool = new OdishaTrafficPool(activePreset.trafficPoolSize);
@@ -123,6 +145,7 @@ const garageStage = new GarageStage(
   textures.carbonRoughness,
   initialAspect
 );
+garageStage.setQuality(activePreset.shadowsEnabled, activePreset.shadowMapSize);
 
 let activeBaseSpec = getCarSpecById(settings.activeCarId);
 let activeUpgrades = getCarUpgrades(settings, activeBaseSpec.id);
@@ -163,7 +186,8 @@ function rebuildActiveRaceCar(): void {
   ghostMesh = buildGhostShell(activeSpec);
   ghostMesh.visible = false;
   scene.add(ghostMesh);
-  syncCarTransform();
+  resetVehicleHistory();
+  syncCarTransform(renderVehicle);
 }
 
 function rebuildTrafficPoolForPreset(): void {
@@ -205,8 +229,12 @@ let activeLookPointerId: number | null = null;
 let lastLookX = 0;
 let lastLookY = 0;
 let activeSplash: SplashScreenController | null = null;
+let renderDirty = true;
+let countdownHideTimer: number | null = null;
 
 let vehicle: VehiclePhysicsState = createInitialVehicleState(activeSpec, 18, -1.75);
+const prevVehicle: VehiclePhysicsState = { ...vehicle };
+const renderVehicle: VehiclePhysicsState = { ...vehicle };
 
 const carBasis = new THREE.Matrix4();
 const carForward = new THREE.Vector3();
@@ -214,8 +242,108 @@ const carRight = new THREE.Vector3();
 const carUp = new THREE.Vector3();
 const particlePos = new THREE.Vector3();
 const particleVel = new THREE.Vector3();
+const explorerBasis = new THREE.Matrix4();
+const explorerQuat = new THREE.Quaternion();
+const explorerForward = new THREE.Vector3();
+const ghostForward = new THREE.Vector3();
+const ghostRight = new THREE.Vector3();
+const sampleScratch = track.getSample(0);
+const ghostPose: InterpolatedGhostPose = { s: 0, d: 0, yawRel: 0, active: false };
+const roadQuery: RoadQuery = {
+  curvature: 0,
+  slope: 0,
+  halfWidth: 0,
+  shoulderWidth: 0,
+  surface: 'asphalt',
+  expansionJoint: false,
+};
+const coastInput: ControlInput = {
+  steer: 0,
+  throttle: 0,
+  brake: 0.45,
+  drift: false,
+  nitro: false,
+  lookBack: false,
+  shiftUp: false,
+  shiftDown: false,
+};
+const emptyRadarDots: RadarDot[] = [];
+const emptyTrafficEvents = {
+  nearMissCount: 0,
+  nearMissCombo: 0,
+  hitImpulse: 0,
+  passByIntensity: 0,
+  triggerHorn: false,
+  inSlipstream: false,
+};
+const emptyAiResult = {
+  position: 1,
+  totalRacers: 1,
+  inSlipstream: false,
+  hitImpulse: 0,
+  passByIntensity: 0,
+  rearRadarDots: emptyRadarDots,
+};
+const roadFloorY = (s: number): number => track.getRoadFloorY(s);
+const cameraUpdateContext: CameraUpdateContext = {
+  mode: 'chaseNear',
+  carRoot: carRig.root,
+  driverEyeLocal: carRig.cockpit.driverEyeLocal,
+  carOverrides: activeSpec.cameraOverrides,
+  state: renderVehicle,
+  lookBack: false,
+  isTitleOrCountdown: false,
+  elapsedSec: 0,
+  dt: 1 / 60,
+  getRoadFloorY: roadFloorY,
+};
+const hudFrameState: HudFrameState = {
+  mode: 'grandTour',
+  position: 1,
+  totalRacers: 1,
+  raceTimeSec: 0,
+  modeTimerSec: 0,
+  endlessScore: 0,
+  nearMissCombo: 0,
+  lookBack: false,
+  tiltNotice: null,
+  radarDots: emptyRadarDots,
+  rivalPositions: [],
+  timeTrialGoldSec: null,
+  hasGhostReplay: false,
+  onFoot: false,
+  canEnterCar: false,
+  exploreHint: null,
+  runStartS: 18,
+  runFinishS: track.totalLength - 70,
+};
 
 let activeModal: HTMLElement | null = null;
+
+function clearCountdownHideTimer(): void {
+  if (countdownHideTimer !== null) {
+    window.clearTimeout(countdownHideTimer);
+    countdownHideTimer = null;
+  }
+}
+
+function hideCountdownOverlay(): void {
+  clearCountdownHideTimer();
+  countdown.root.classList.add('hidden');
+}
+
+function scheduleCountdownHide(delayMs: number): void {
+  clearCountdownHideTimer();
+  countdownHideTimer = window.setTimeout(() => {
+    countdownHideTimer = null;
+    if (phase === 'racing') countdown.root.classList.add('hidden');
+  }, delayMs);
+}
+
+function resetVehicleHistory(): void {
+  copyVehicleState(prevVehicle, vehicle);
+  copyVehicleState(renderVehicle, vehicle);
+}
 
 function clearModal(): void {
   garageStage.detachOrbitTarget();
@@ -231,19 +359,20 @@ function exitGarageToRaceScene(): void {
   rebuildActiveRaceCar();
 }
 
-function syncCarTransform(): void {
-  const sample = track.getSample(vehicle.s);
+function syncCarTransform(state: VehiclePhysicsState = renderVehicle): void {
+  const sample = track.getSample(state.s, sampleScratch);
   carRig.root.position
     .copy(sample.position)
-    .addScaledVector(sample.right, vehicle.d)
+    .addScaledVector(sample.right, state.d)
     .addScaledVector(sample.up, 0.015);
 
-  const sinY = Math.sin(vehicle.yawRel);
-  const cosY = Math.cos(vehicle.yawRel);
+  const sinY = Math.sin(state.yawRel);
+  const cosY = Math.cos(state.yawRel);
   carForward.copy(sample.tangent).multiplyScalar(cosY).addScaledVector(sample.right, sinY).normalize();
   carRight.copy(sample.right).multiplyScalar(cosY).addScaledVector(sample.tangent, -sinY).normalize();
   carUp.copy(sample.up);
-  carBasis.makeBasis(carRight, carUp, carForward.clone().negate());
+  carForward.negate();
+  carBasis.makeBasis(carRight, carUp, carForward);
   carRig.root.quaternion.setFromRotationMatrix(carBasis);
 }
 
@@ -281,7 +410,7 @@ function toggleExplore(): void {
   vehicle.vLat = 0;
   vehicle.angularVel = 0;
   onFoot = true;
-  const sm = track.getSample(vehicle.s);
+  const sm = track.getSample(vehicle.s, sampleScratch);
   explorer.setAccentColor(activeSpec.accentHex);
   explorer.spawnOutsideCar(vehicle.s, vehicle.d, vehicle.yawRel, activeSpec.widthM * 0.5, sm.halfWidth);
   inputController.setExplorerMode(true, true);
@@ -294,17 +423,40 @@ function toggleMute(): void {
   hud.setMuted(settings.audio.muted);
 }
 
-function applyQualityPreset(): void {
-  const prevPoolSize = activePreset.trafficPoolSize;
-  activePreset = QUALITY_PRESETS[settings.quality];
+function particleBudgetFor(preset: QualityPreset): number {
+  return Math.max(
+    PARTICLE_MIN_BUDGET,
+    Math.min(PARTICLE_POOL_CAPACITY, Math.round(PARTICLE_POOL_CAPACITY * preset.particleBudget))
+  );
+}
+
+function applyQualityPreset(options: { resetAdaptive?: boolean } = {}): void {
+  if (options.resetAdaptive) {
+    adaptiveQualityOverride = null;
+    adaptiveQuality.reset(settings.quality, performance.now());
+  }
+  const nextQuality = adaptiveQualityOverride ?? settings.quality;
+  const nextPreset = QUALITY_PRESETS[nextQuality];
+  if (nextPreset.id === activePreset.id) return;
+
+  const prevPreset = activePreset;
+  activePreset = nextPreset;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, activePreset.dprCap));
+  renderer.setSize(window.innerWidth, Math.max(1, window.innerHeight), false);
   renderer.shadowMap.enabled = activePreset.shadowsEnabled;
   const aniso = resolveSafeAnisotropy(renderer.capabilities.getMaxAnisotropy(), activePreset);
   for (const tex of Object.values(textures)) {
     tex.anisotropy = aniso;
     tex.needsUpdate = true;
   }
-  if (prevPoolSize !== activePreset.trafficPoolSize) {
+  roadWorld.setAnisotropy(aniso);
+
+  // Dynamic quality controls every major budget, not just traffic/DPR.
+  particles.setActiveCount(particleBudgetFor(activePreset));
+  landmarks.setQuality(activePreset);
+  garageStage.setQuality(activePreset.shadowsEnabled, activePreset.shadowMapSize);
+
+  if (prevPreset.trafficPoolSize !== activePreset.trafficPoolSize) {
     rebuildTrafficPoolForPreset();
     if (phase === 'racing' || phase === 'countdown') {
       const meta = getModeMeta(activeMode);
@@ -312,6 +464,7 @@ function applyQualityPreset(): void {
     }
   }
   sky.updateSunFollow(carRig.root.position, activePreset.shadowMapSize, activePreset.shadowsEnabled);
+  renderDirty = true;
 }
 
 function openGarage(): void {
@@ -321,7 +474,8 @@ function openGarage(): void {
   titleOverlay.classList.add('hidden');
   hud.setVisible(false);
   inputController.setTouchVisible(false);
-  countdown.root.classList.add('hidden');
+  inputController.resetInputs();
+  hideCountdownOverlay();
   renderer.toneMappingExposure = 1.15;
 
   const raceCtaLabel =
@@ -408,7 +562,9 @@ function openSettingsModal(): void {
     onChange(next) {
       saveSettings(next);
       setHapticsEnabled(next.assists.haptics);
-      applyQualityPreset();
+      const qualitySelectionChanged = next.quality !== storedQualityTarget;
+      if (qualitySelectionChanged) storedQualityTarget = next.quality;
+      applyQualityPreset({ resetAdaptive: qualitySelectionChanged });
       inputController.setLayout(next.controlLayout, next.tiltSensitivity);
       inputController.setShowTouchOnDesktop(next.showTouchOnDesktop);
       inputController.setTouchVisible(phase === 'racing' || phase === 'countdown');
@@ -425,10 +581,13 @@ function openSettingsModal(): void {
 
 function openPauseModal(): void {
   clearModal();
+  hideCountdownOverlay();
+  renderDirty = true;
   activeModal = createPauseModal({
     onResume() {
       clearModal();
       phase = 'racing';
+      inputController.resetInputs();
       inputController.setTouchVisible(true);
     },
     onRestart() {
@@ -456,10 +615,13 @@ function togglePause(): void {
   if (phase === 'racing') {
     phase = 'paused';
     inputController.setTouchVisible(false);
+    inputController.resetInputs();
+    hideCountdownOverlay();
     openPauseModal();
   } else if (phase === 'paused') {
     clearModal();
     phase = 'racing';
+    inputController.resetInputs();
     inputController.setTouchVisible(true);
   }
 }
@@ -472,6 +634,7 @@ function startMode(mode: GameModeId, zoneId: ZoneId): void {
   const meta = getModeMeta(mode);
   audioRig.unlock(settings.audio, settings.activeCarId);
   clearModal();
+  hideCountdownOverlay();
   sceneMode = 'race';
   rebuildActiveRaceCar();
 
@@ -511,15 +674,17 @@ function startMode(mode: GameModeId, zoneId: ZoneId): void {
   activeReplayGhost = mode === 'timeTrial' ? settings.ghosts[ghostKey] : undefined;
   ghostMesh.visible = false;
 
+  resetVehicleHistory();
   phase = 'countdown';
   titleOverlay.classList.add('hidden');
   hud.setVisible(true);
   hud.setCameraLabel(settings.cameraMode);
   hud.setMuted(settings.audio.muted);
   hud.showZoneBanner(boundary.zone, allZones.length);
+  inputController.resetInputs();
   inputController.setTouchVisible(true);
 
-  syncCarTransform();
+  syncCarTransform(renderVehicle);
   roadWorld.update(vehicle.s);
   landmarks.update(vehicle.s, 0.016, elapsedSec);
   cameraRig.snapNextFrame();
@@ -537,13 +702,15 @@ function returnToTitle(): void {
   ghostMesh.visible = false;
   rebuildActiveRaceCar();
   phase = 'title';
-  countdown.root.classList.add('hidden');
+  hideCountdownOverlay();
   hud.setVisible(false);
   inputController.setTouchVisible(false);
+  inputController.resetInputs();
   titleOverlay.classList.remove('hidden');
   vehicle = createInitialVehicleState(activeSpec, 18, -1.75);
+  resetVehicleHistory();
   sky.applyPaletteImmediate(allZones[0].palette);
-  syncCarTransform();
+  syncCarTransform(renderVehicle);
   roadWorld.update(vehicle.s);
   landmarks.update(vehicle.s, 0.016, elapsedSec);
   cameraRig.snapNextFrame();
@@ -551,6 +718,8 @@ function returnToTitle(): void {
 
 function completeRace(): void {
   phase = 'finished';
+  hideCountdownOverlay();
+  inputController.resetInputs();
   inputController.setTouchVisible(false);
   ghostMesh.visible = false;
   if (vehicle.driftScoreCurrent > 10) {
@@ -677,7 +846,7 @@ function openCreatorSplash(): void {
 
 const titleOverlay = createTitleOverlay({
   onStartGrandTour: () => startMode('grandTour', allZones[0].id),
-  onStartEndless: () => startMode('endless', allZones[0].id),
+  onStartEndless: () => startMode('endless', activeRunZoneId),
   onOpenGarage: openGarage,
   onOpenMap: openMapModal,
   onOpenSettings: openSettingsModal,
@@ -726,333 +895,420 @@ canvas.addEventListener('pointerup', releaseLookDrag);
 canvas.addEventListener('pointercancel', releaseLookDrag);
 canvas.addEventListener('lostpointercapture', releaseLookDrag);
 
-syncCarTransform();
+resetVehicleHistory();
+syncCarTransform(renderVehicle);
 roadWorld.update(vehicle.s);
 landmarks.update(vehicle.s, 0.016, 0);
 sky.updateSunFollow(carRig.root.position, activePreset.shadowMapSize, activePreset.shadowsEnabled);
 cameraRig.snapNextFrame();
 
+function fixedUpdate(fixedDt: number): void {
+  if (phase === 'paused' || phase === 'title' || phase === 'garage') return;
+  const fixedStartedAt = perf.now();
+  try {
+    const input = inputController.readInput(fixedDt);
+    copyVehicleState(prevVehicle, vehicle);
+    const sample = track.getSample(vehicle.s, sampleScratch);
+    roadQuery.curvature = sample.curvature;
+    roadQuery.slope = sample.slope;
+    roadQuery.halfWidth = sample.halfWidth;
+    roadQuery.shoulderWidth = sample.shoulderWidth;
+    roadQuery.surface = track.evaluateSurface(vehicle.s, vehicle.d, sample);
+    roadQuery.expansionJoint = sample.isExpansionJoint;
+    const meta = getModeMeta(activeMode);
+
+    if (phase === 'countdown') {
+      countdownTimer -= fixedDt;
+      const step = Math.ceil(countdownTimer);
+      if (step !== lastCountdownStep && step >= 1 && step <= 3) {
+        lastCountdownStep = step;
+        countdown.show(String(step), false);
+        audioRig.triggerCountdownTone(false);
+        pulseHaptic('LIGHT', 150);
+      }
+      const countdownPhysicsStartedAt = perf.now();
+      stepVehiclePhysics(vehicle, activeSpec, input, roadQuery, settings.assists, fixedDt, 0, track.totalLength, false);
+      perf.addSystem('physics', perf.now() - countdownPhysicsStartedAt);
+      const countdownAiStartedAt = perf.now();
+      aiRivals.update(fixedDt, vehicle, activeSpec, track, trafficPool.getActiveSlots(), false);
+      perf.addSystem('ai', perf.now() - countdownAiStartedAt);
+      if (countdownTimer <= 0) {
+        phase = 'racing';
+        countdown.show('GO!', true);
+        audioRig.triggerCountdownTone(true);
+        pulseHaptic('MEDIUM', 120);
+        scheduleCountdownHide(680);
+      }
+      return;
+    }
+
+    if (phase === 'racing') {
+      if (onFoot) {
+        const explorerStartedAt = perf.now();
+        const exIn = inputController.readExplorerInput();
+        const orbitTurn = (inputController.isKeyHeld('KeyE') ? 1 : 0) - (inputController.isKeyHeld('KeyQ') ? 1 : 0);
+        explorer.update(fixedDt, exIn.forward, exIn.side, exIn.sprint, orbitTurn, track, elapsedSec);
+        perf.addSystem('explorer', perf.now() - explorerStartedAt);
+        const sm = track.getSample(explorer.state.s, sampleScratch);
+        if (sm.zone.id !== lastAnnouncedZoneId) {
+          lastAnnouncedZoneId = sm.zone.id;
+          hud.showZoneBanner(sm.zone, allZones.length);
+        }
+        return;
+      }
+      raceTimeSec += fixedDt;
+
+      // Traffic & AI rivals
+      const trafficStartedAt = perf.now();
+      const trafficEvents = meta.hasTraffic
+        ? trafficPool.update(fixedDt, vehicle, activeSpec, track, meta.isEndless)
+        : emptyTrafficEvents;
+      if (meta.hasTraffic) perf.addSystem('traffic', perf.now() - trafficStartedAt);
+
+      const aiStartedAt = perf.now();
+      const aiResult = meta.hasAiRivals
+        ? aiRivals.update(fixedDt, vehicle, activeSpec, track, trafficPool.getActiveSlots(), true)
+        : emptyAiResult;
+      if (meta.hasAiRivals) perf.addSystem('ai', perf.now() - aiStartedAt);
+
+      currentPosition = aiResult.position;
+      totalRacers = aiResult.totalRacers;
+      latestRadarDots = aiResult.rearRadarDots;
+      vehicle.inSlipstream = trafficEvents.inSlipstream || aiResult.inSlipstream;
+
+      if (trafficEvents.nearMissCount > 0) {
+        hud.showNearMiss(trafficEvents.nearMissCombo);
+        audioRig.triggerNearMiss(trafficEvents.nearMissCombo);
+        if (trafficEvents.triggerHorn) audioRig.triggerHorn();
+        pulseHaptic('LIGHT', 60);
+        if (activeMode === 'endless') {
+          endlessScore += 250 * trafficEvents.nearMissCombo;
+        }
+      }
+      if (trafficEvents.passByIntensity > 0 || aiResult.passByIntensity > 0) {
+        audioRig.triggerPassBy(Math.max(trafficEvents.passByIntensity, aiResult.passByIntensity));
+      }
+      if (trafficEvents.hitImpulse > 0 || aiResult.hitImpulse > 0) {
+        audioRig.triggerImpact(Math.max(trafficEvents.hitImpulse, aiResult.hitImpulse));
+        pulseHaptic('HEAVY', 120);
+      }
+
+      const physicsStartedAt = perf.now();
+      stepVehiclePhysics(
+        vehicle,
+        activeSpec,
+        input,
+        roadQuery,
+        settings.assists,
+        fixedDt,
+        raceTimeSec,
+        track.totalLength,
+        true
+      );
+      perf.addSystem('physics', perf.now() - physicsStartedAt);
+
+      // Endless mode wraps around the 11.5 km Odisha corridor back to this run's start.
+      // Snap render history so interpolation never sweeps the car across the map on the wrap tick.
+      if (meta.isEndless) {
+        const wrapTargetS = getEndlessWrapTargetS(vehicle.s, track.totalLength, runStartS);
+        if (wrapTargetS !== null) {
+          vehicle.s = wrapTargetS;
+          trafficPool.reset(wrapTargetS, track, meta.trafficDensityScale);
+          resetVehicleHistory();
+        }
+      }
+
+      const speedKmh = mpsToKmh(Math.max(0, vehicle.vLong));
+      speedSampleSum += speedKmh;
+      speedSampleCount += 1;
+      if (activeMode === 'endless') {
+        endlessScore += speedKmh * 0.25 * (1 + trafficPool.getComboCount() * 0.2) * fixedDt;
+      }
+
+      if (activeMode === 'timeTrial') {
+        ghostRecorder.record(raceTimeSec, vehicle.s, vehicle.d, vehicle.yawRel);
+      }
+
+      if (activeMode === 'driftAttack') {
+        driftTimerSec -= fixedDt;
+        if (vehicle.isDrifting) driftTimerSec = Math.min(90, driftTimerSec + fixedDt * 0.28);
+        if (driftTimerSec <= 0) {
+          completeRace();
+          return;
+        }
+      }
+
+      // Zone crossing banner & live checkpoint split delta (-green / +red)
+      const currentZone = track.findZoneAt(vehicle.s);
+      if (currentZone.id !== lastAnnouncedZoneId) {
+        const splitSec = raceTimeSec - zoneSplitStartSec;
+        zoneSplitStartSec = raceTimeSec;
+        const prevSplit = settings.bestSplits[lastAnnouncedZoneId];
+        if (typeof prevSplit === 'number') {
+          hud.showSplitDelta(splitSec - prevSplit);
+        }
+        if (typeof prevSplit !== 'number' || splitSec < prevSplit) {
+          settings.bestSplits[lastAnnouncedZoneId] = splitSec;
+          saveSettings(settings);
+        }
+        lastAnnouncedZoneId = currentZone.id;
+        hud.showZoneBanner(currentZone, allZones.length);
+        audioRig.triggerCheckpoint();
+        pulseHaptic('MEDIUM', 150);
+      }
+
+      if (vehicle.kerbRumble > 0.35) pulseHaptic('LIGHT', 90);
+      if (vehicle.wallHitImpulse > 0.4) pulseHaptic('HEAVY', 140);
+
+      if (!meta.isEndless && vehicle.s >= runFinishS) {
+        completeRace();
+      }
+    } else if (phase === 'finished') {
+      const coastPhysicsStartedAt = perf.now();
+      stepVehiclePhysics(
+        vehicle,
+        activeSpec,
+        coastInput,
+        roadQuery,
+        settings.assists,
+        fixedDt,
+        raceTimeSec,
+        track.totalLength,
+        true
+      );
+      perf.addSystem('physics', perf.now() - coastPhysicsStartedAt);
+    }
+  } finally {
+    perf.addSystem('fixedUpdate', perf.now() - fixedStartedAt);
+  }
+}
+
+function renderFrame(frameDt: number, alpha: number): void {
+  // Paused frames are demand-driven: skip all render-side work unless the scene needs a redraw.
+  if (sceneMode === 'race' && phase === 'paused' && !renderDirty) return;
+  const renderStartedAt = perf.now();
+  try {
+    if (sceneMode === 'garage') {
+      elapsedSec += frameDt;
+      const garageStartedAt = perf.now();
+      garageStage.update(frameDt);
+      perf.addSystem('garage.update', perf.now() - garageStartedAt);
+      const garageAudioStartedAt = perf.now();
+      audioRig.update(vehicle, activeSpec, 0, settings.cameraMode, allZones[0].id, settings.audio, false, frameDt);
+      perf.addSystem('audio', perf.now() - garageAudioStartedAt);
+      const garageDrawStartedAt = perf.now();
+      renderer.render(garageStage.scene, garageStage.camera);
+      perf.addSystem('renderer.draw', perf.now() - garageDrawStartedAt);
+      return;
+    }
+
+    if (phase === 'paused') {
+      renderDirty = false;
+      const pausedDrawStartedAt = perf.now();
+      renderer.render(scene, cameraRig.camera);
+      perf.addSystem('renderer.draw', perf.now() - pausedDrawStartedAt);
+      return;
+    }
+
+    elapsedSec += frameDt;
+    interpolateVehicleState(renderVehicle, prevVehicle, vehicle, alpha);
+    const input = inputController.peekInput();
+    syncCarTransform(renderVehicle);
+
+    const renderRaceTimeSec = phase === 'racing' ? Math.max(0, raceTimeSec - (1 - alpha) * FIXED_DT) : raceTimeSec;
+
+    // Time Trial Ghost replay interpolation
+    if (activeMode === 'timeTrial' && phase === 'racing' && activeReplayGhost) {
+      const pose = sampleGhostReplay(activeReplayGhost, renderRaceTimeSec, ghostPose);
+      ghostMesh.visible = pose.active;
+      if (pose.active) {
+        const gs = track.getSample(pose.s, sampleScratch);
+        ghostMesh.position.copy(gs.position).addScaledVector(gs.right, pose.d).addScaledVector(gs.up, 0.02);
+        const cosYaw = Math.cos(pose.yawRel);
+        const sinYaw = Math.sin(pose.yawRel);
+        ghostForward
+          .copy(gs.tangent)
+          .multiplyScalar(cosYaw)
+          .addScaledVector(gs.right, sinYaw)
+          .normalize();
+        ghostRight
+          .copy(gs.right)
+          .multiplyScalar(cosYaw)
+          .addScaledVector(gs.tangent, -sinYaw)
+          .normalize();
+        ghostForward.negate();
+        carBasis.makeBasis(ghostRight, gs.up, ghostForward);
+        ghostMesh.quaternion.setFromRotationMatrix(carBasis);
+      }
+    } else {
+      ghostMesh.visible = false;
+    }
+
+    const worldStartedAt = perf.now();
+    const renderS = onFoot ? explorer.state.s : renderVehicle.s;
+    const activeZone = track.findZoneAt(renderS);
+    sky.lerpPalette(activeZone.palette, frameDt);
+    roadWorld.update(renderS);
+    landmarks.update(renderS, frameDt, elapsedSec);
+    perf.addSystem('world', perf.now() - worldStartedAt);
+
+    const carVisualsStartedAt = perf.now();
+    const nowMs = performance.now();
+    const isCockpit = !onFoot && phase !== 'title' && settings.cameraMode === 'cockpit';
+    carRig.updateVisuals(renderVehicle, isCockpit, nowMs);
+    perf.addSystem('carVisuals', perf.now() - carVisualsStartedAt);
+
+    const particlesStartedAt = perf.now();
+    particleEmitAccum += frameDt;
+    const isDriftSmoke = renderVehicle.isDrifting;
+    const shouldEmitSmoke =
+      isDriftSmoke ||
+      renderVehicle.surface === 'shoulder' ||
+      (renderVehicle.surface === 'wet' && Math.abs(renderVehicle.vLong) > 18);
+    if (phase === 'racing' && shouldEmitSmoke && Math.abs(renderVehicle.vLong) > 10) {
+      const emitRate = isDriftSmoke ? 0.02 : renderVehicle.surface === 'shoulder' ? 0.04 : 0.06;
+      if (particleEmitAccum >= emitRate) {
+        particleEmitAccum = 0;
+        const pColor = isDriftSmoke
+          ? 0xeef1f5
+          : renderVehicle.surface === 'shoulder'
+            ? 0xb59672
+            : 0xcadcf0;
+        for (const side of [-0.92, 0.92]) {
+          particlePos.set(side, 0.16, 1.54).applyQuaternion(carRig.root.quaternion).add(carRig.root.position);
+          particleVel.set(
+            (Math.random() - 0.5) * (isDriftSmoke ? 1.7 : 1.2),
+            0.75 + Math.random() * (isDriftSmoke ? 1.15 : 0.85),
+            (isDriftSmoke ? 1.05 : 0.8) + Math.random() * 1.2
+          );
+          particleVel.applyQuaternion(carRig.root.quaternion);
+          particles.emit(
+            particlePos,
+            particleVel,
+            pColor,
+            isDriftSmoke ? 1.75 : 1.0,
+            isDriftSmoke ? 0.78 : 0.68
+          );
+        }
+      }
+    }
+    particles.update(frameDt);
+    perf.addSystem('particles', perf.now() - particlesStartedAt);
+
+    sky.updateSunFollow(
+      onFoot ? explorer.root.position : carRig.root.position,
+      activePreset.shadowMapSize,
+      activePreset.shadowsEnabled
+    );
+    const cameraStartedAt = perf.now();
+    if (onFoot) {
+      const es = track.getSample(explorer.state.s, sampleScratch);
+      explorerBasis.makeBasis(es.right, es.up, explorerForward.copy(es.tangent).negate());
+      explorerQuat.setFromRotationMatrix(explorerBasis);
+      cameraRig.updateExplorer(
+        explorer.root,
+        explorer.state.camYawOffset,
+        explorerQuat,
+        explorer.root.position.y,
+        frameDt,
+        explorer.state.camPitchOffset
+      );
+    } else {
+      cameraUpdateContext.mode = phase === 'finished' ? 'cinematic' : settings.cameraMode;
+      cameraUpdateContext.carRoot = carRig.root;
+      cameraUpdateContext.driverEyeLocal = carRig.cockpit.driverEyeLocal;
+      cameraUpdateContext.carOverrides = activeSpec.cameraOverrides;
+      cameraUpdateContext.state = renderVehicle;
+      cameraUpdateContext.lookBack = input.lookBack && phase === 'racing';
+      cameraUpdateContext.isTitleOrCountdown = phase === 'title';
+      cameraUpdateContext.elapsedSec = elapsedSec;
+      cameraUpdateContext.dt = frameDt;
+      cameraRig.update(cameraUpdateContext);
+    }
+    perf.addSystem('camera', perf.now() - cameraStartedAt);
+
+    const audioStartedAt = perf.now();
+    const audioActive = !onFoot && (phase === 'countdown' || phase === 'racing');
+    audioRig.update(
+      renderVehicle,
+      activeSpec,
+      settings.assists.autoAccelerate && phase === 'racing' ? 1 : input.throttle,
+      settings.cameraMode,
+      activeZone.id,
+      settings.audio,
+      audioActive,
+      frameDt
+    );
+    perf.addSystem('audio', perf.now() - audioStartedAt);
+
+    if (phase === 'countdown' || phase === 'racing') {
+      const hudStartedAt = perf.now();
+      const currentBoundary = track.getBoundaryById(activeRunZoneId);
+      const ttGold =
+        activeMode === 'timeTrial'
+          ? getTimeTrialMedals(currentBoundary.zone.id, currentBoundary.endS - currentBoundary.startS).goldSec
+          : null;
+      const canEnter = onFoot && Math.hypot(explorer.state.s - renderVehicle.s, explorer.state.d - renderVehicle.d) <= 5.2;
+      if (onFoot) {
+        inputController.setExplorerMode(true, canEnter);
+      }
+      const activeHint = performance.now() < exploreHintUntil ? exploreHint : null;
+      hudFrameState.mode = activeMode;
+      hudFrameState.position = currentPosition;
+      hudFrameState.totalRacers = totalRacers;
+      hudFrameState.raceTimeSec = renderRaceTimeSec;
+      hudFrameState.modeTimerSec = driftTimerSec;
+      hudFrameState.endlessScore = endlessScore;
+      hudFrameState.nearMissCombo = trafficPool.getComboCount();
+      hudFrameState.lookBack = input.lookBack;
+      hudFrameState.tiltNotice = tiltNotice;
+      hudFrameState.radarDots = latestRadarDots;
+      hudFrameState.rivalPositions = aiRivals.getRivalPositions();
+      hudFrameState.timeTrialGoldSec = ttGold;
+      hudFrameState.hasGhostReplay = Boolean(activeReplayGhost && activeReplayGhost.length > 0);
+      hudFrameState.onFoot = onFoot;
+      hudFrameState.canEnterCar = canEnter;
+      hudFrameState.exploreHint = activeHint;
+      hudFrameState.runStartS = runStartS;
+      hudFrameState.runFinishS = runFinishS;
+      hud.update(renderVehicle, activeSpec, settings.assists.transmission, track, hudFrameState);
+      perf.addSystem('hud', perf.now() - hudStartedAt);
+    }
+
+    const drawStartedAt = perf.now();
+    renderer.render(scene, cameraRig.camera);
+    perf.addSystem('renderer.draw', perf.now() - drawStartedAt);
+  } finally {
+    perf.addSystem('render.total', perf.now() - renderStartedAt);
+  }
+}
+
 const loop = new FixedTimestepLoop(
   {
     onFixedUpdate(fixedDt) {
-      if (phase === 'paused' || phase === 'title' || phase === 'garage') return;
-
-      const input = inputController.readInput();
-      const sample = track.getSample(vehicle.s);
-      const surface = track.evaluateSurface(vehicle.s, vehicle.d);
-      const roadQuery = {
-        curvature: sample.curvature,
-        slope: sample.slope,
-        halfWidth: sample.halfWidth,
-        shoulderWidth: sample.shoulderWidth,
-        surface,
-        expansionJoint: sample.isExpansionJoint,
-      };
-      const meta = getModeMeta(activeMode);
-
-      if (phase === 'countdown') {
-        countdownTimer -= fixedDt;
-        const step = Math.ceil(countdownTimer);
-        if (step !== lastCountdownStep && step >= 1 && step <= 3) {
-          lastCountdownStep = step;
-          countdown.show(String(step), false);
-          audioRig.triggerCountdownTone(false);
-          pulseHaptic('LIGHT', 150);
-        }
-        stepVehiclePhysics(vehicle, activeSpec, input, roadQuery, settings.assists, fixedDt, 0, track.totalLength, false);
-        aiRivals.update(fixedDt, vehicle, activeSpec, track, trafficPool.getActiveSlots(), false);
-        if (countdownTimer <= 0) {
-          phase = 'racing';
-          countdown.show('GO!', true);
-          audioRig.triggerCountdownTone(true);
-          pulseHaptic('MEDIUM', 120);
-          window.setTimeout(() => {
-            if (phase === 'racing') countdown.root.classList.add('hidden');
-          }, 680);
-        }
-        return;
-      }
-
-      if (phase === 'racing') {
-        if (onFoot) {
-          const exIn = inputController.readExplorerInput();
-          const orbitTurn = (inputController.isKeyHeld('KeyE') ? 1 : 0) - (inputController.isKeyHeld('KeyQ') ? 1 : 0);
-          explorer.update(fixedDt, exIn.forward, exIn.side, exIn.sprint, orbitTurn, track, elapsedSec);
-          const sm = track.getSample(explorer.state.s);
-          if (sm.zone.id !== lastAnnouncedZoneId) {
-            lastAnnouncedZoneId = sm.zone.id;
-            hud.showZoneBanner(sm.zone, allZones.length);
-          }
-          return;
-        }
-        raceTimeSec += fixedDt;
-
-        // Traffic & AI rivals
-        const trafficEvents = meta.hasTraffic
-          ? trafficPool.update(fixedDt, vehicle, activeSpec, track, meta.isEndless)
-          : { nearMissCount: 0, nearMissCombo: 0, hitImpulse: 0, passByIntensity: 0, triggerHorn: false, inSlipstream: false };
-
-        const aiResult = meta.hasAiRivals
-          ? aiRivals.update(fixedDt, vehicle, activeSpec, track, trafficPool.getActiveSlots(), true)
-          : { position: 1, totalRacers: 1, inSlipstream: false, hitImpulse: 0, passByIntensity: 0, rearRadarDots: [] };
-
-        currentPosition = aiResult.position;
-        totalRacers = aiResult.totalRacers;
-        latestRadarDots = aiResult.rearRadarDots;
-        vehicle.inSlipstream = trafficEvents.inSlipstream || aiResult.inSlipstream;
-
-        if (trafficEvents.nearMissCount > 0) {
-          hud.showNearMiss(trafficEvents.nearMissCombo);
-          audioRig.triggerNearMiss(trafficEvents.nearMissCombo);
-          if (trafficEvents.triggerHorn) audioRig.triggerHorn();
-          pulseHaptic('LIGHT', 60);
-          if (activeMode === 'endless') {
-            endlessScore += 250 * trafficEvents.nearMissCombo;
-          }
-        }
-        if (trafficEvents.passByIntensity > 0 || aiResult.passByIntensity > 0) {
-          audioRig.triggerPassBy(Math.max(trafficEvents.passByIntensity, aiResult.passByIntensity));
-        }
-        if (trafficEvents.hitImpulse > 0 || aiResult.hitImpulse > 0) {
-          audioRig.triggerImpact(Math.max(trafficEvents.hitImpulse, aiResult.hitImpulse));
-          pulseHaptic('HEAVY', 120);
-        }
-
-        stepVehiclePhysics(
-          vehicle,
-          activeSpec,
-          input,
-          roadQuery,
-          settings.assists,
-          fixedDt,
-          raceTimeSec,
-          track.totalLength,
-          true
-        );
-
-        // Endless mode wraps seamlessly around the 11.5 km Odisha corridor
-        if (meta.isEndless && vehicle.s >= track.totalLength - 45) {
-          vehicle.s = 22;
-          trafficPool.reset(22, track, meta.trafficDensityScale);
-        }
-
-        const speedKmh = mpsToKmh(Math.max(0, vehicle.vLong));
-        speedSampleSum += speedKmh;
-        speedSampleCount += 1;
-        if (activeMode === 'endless') {
-          endlessScore += speedKmh * 0.25 * (1 + trafficPool.getComboCount() * 0.2) * fixedDt;
-        }
-
-        if (activeMode === 'timeTrial') {
-          ghostRecorder.record(raceTimeSec, vehicle.s, vehicle.d, vehicle.yawRel);
-        }
-
-        if (activeMode === 'driftAttack') {
-          driftTimerSec -= fixedDt;
-          if (vehicle.isDrifting) driftTimerSec = Math.min(90, driftTimerSec + fixedDt * 0.28);
-          if (driftTimerSec <= 0) {
-            completeRace();
-            return;
-          }
-        }
-
-        // Zone crossing banner & live checkpoint split delta (-green / +red)
-        const currentZone = track.findZoneAt(vehicle.s);
-        if (currentZone.id !== lastAnnouncedZoneId) {
-          const splitSec = raceTimeSec - zoneSplitStartSec;
-          zoneSplitStartSec = raceTimeSec;
-          const prevSplit = settings.bestSplits[lastAnnouncedZoneId];
-          if (typeof prevSplit === 'number') {
-            hud.showSplitDelta(splitSec - prevSplit);
-          }
-          if (typeof prevSplit !== 'number' || splitSec < prevSplit) {
-            settings.bestSplits[lastAnnouncedZoneId] = splitSec;
-            saveSettings(settings);
-          }
-          lastAnnouncedZoneId = currentZone.id;
-          hud.showZoneBanner(currentZone, allZones.length);
-          audioRig.triggerCheckpoint();
-          pulseHaptic('MEDIUM', 150);
-        }
-
-        if (vehicle.kerbRumble > 0.35) pulseHaptic('LIGHT', 90);
-        if (vehicle.wallHitImpulse > 0.4) pulseHaptic('HEAVY', 140);
-
-        if (!meta.isEndless && vehicle.s >= runFinishS) {
-          completeRace();
-        }
-      } else if (phase === 'finished') {
-        const coastInput = {
-          steer: 0,
-          throttle: 0,
-          brake: 0.45,
-          drift: false,
-          nitro: false,
-          lookBack: false,
-          shiftUp: false,
-          shiftDown: false,
-        };
-        stepVehiclePhysics(
-          vehicle,
-          activeSpec,
-          coastInput,
-          roadQuery,
-          settings.assists,
-          fixedDt,
-          raceTimeSec,
-          track.totalLength,
-          true
-        );
-      }
+      fixedUpdate(fixedDt);
     },
-
-    onRender(frameDt) {
-      elapsedSec += frameDt;
-
-      if (sceneMode === 'garage') {
-        garageStage.update(frameDt);
-        audioRig.update(vehicle, activeSpec, 0, settings.cameraMode, allZones[0].id, settings.audio, false, frameDt);
-        renderer.render(garageStage.scene, garageStage.camera);
-        return;
-      }
-
-      const input = inputController.readInput();
-      syncCarTransform();
-
-      // Time Trial Ghost replay interpolation
-      if (activeMode === 'timeTrial' && phase === 'racing' && activeReplayGhost) {
-        const pose = sampleGhostReplay(activeReplayGhost, raceTimeSec);
-        ghostMesh.visible = pose.active;
-        if (pose.active) {
-          const gs = track.getSample(pose.s);
-          ghostMesh.position.copy(gs.position).addScaledVector(gs.right, pose.d).addScaledVector(gs.up, 0.02);
-          const fwd = gs.tangent.clone().multiplyScalar(Math.cos(pose.yawRel)).addScaledVector(gs.right, Math.sin(pose.yawRel)).normalize();
-          const rt = gs.right.clone().multiplyScalar(Math.cos(pose.yawRel)).addScaledVector(gs.tangent, -Math.sin(pose.yawRel)).normalize();
-          carBasis.makeBasis(rt, gs.up, fwd.negate());
-          ghostMesh.quaternion.setFromRotationMatrix(carBasis);
-        }
-      } else {
-        ghostMesh.visible = false;
-      }
-
-      const activeZone = track.findZoneAt(onFoot ? explorer.state.s : vehicle.s);
-      sky.lerpPalette(activeZone.palette, frameDt);
-      roadWorld.update(onFoot ? explorer.state.s : vehicle.s);
-      landmarks.update(onFoot ? explorer.state.s : vehicle.s, frameDt, elapsedSec);
-
-      const nowMs = performance.now();
-      const isCockpit = !onFoot && phase !== 'title' && settings.cameraMode === 'cockpit';
-      carRig.updateVisuals(vehicle, isCockpit, nowMs);
-
-      particleEmitAccum += frameDt;
-      const shouldEmitSmoke =
-        vehicle.isDrifting ||
-        vehicle.surface === 'shoulder' ||
-        (vehicle.surface === 'wet' && Math.abs(vehicle.vLong) > 18);
-      if (phase === 'racing' && shouldEmitSmoke && Math.abs(vehicle.vLong) > 10) {
-        const emitRate = vehicle.isDrifting || vehicle.surface === 'shoulder' ? 0.032 : 0.055;
-        if (particleEmitAccum >= emitRate) {
-          particleEmitAccum = 0;
-          const pColor =
-            vehicle.surface === 'shoulder' ? 0xb59672 : vehicle.surface === 'wet' ? 0xcadcf0 : 0xe4e8f0;
-          for (const side of [-0.92, 0.92]) {
-            particlePos.set(side, 0.16, 1.54).applyQuaternion(carRig.root.quaternion).add(carRig.root.position);
-            particleVel.set((Math.random() - 0.5) * 1.2, 0.75 + Math.random() * 0.85, 0.8 + Math.random() * 1.2);
-            particleVel.applyQuaternion(carRig.root.quaternion);
-            particles.emit(particlePos, particleVel, pColor, vehicle.isDrifting ? 1.45 : 1.0, 0.68);
-          }
-        }
-      }
-      particles.update(frameDt);
-
-      sky.updateSunFollow(
-        onFoot ? explorer.root.position : carRig.root.position,
-        activePreset.shadowMapSize,
-        activePreset.shadowsEnabled
-      );
-      if (onFoot) {
-        const es = track.getSample(explorer.state.s);
-        const eq = new THREE.Quaternion().setFromRotationMatrix(
-          new THREE.Matrix4().makeBasis(es.right, es.up, es.tangent.clone().negate())
-        );
-        cameraRig.updateExplorer(
-          explorer.root,
-          explorer.state.camYawOffset,
-          eq,
-          explorer.root.position.y,
-          frameDt,
-          explorer.state.camPitchOffset
-        );
-      } else {
-        cameraRig.update({
-          mode: phase === 'finished' ? 'cinematic' : settings.cameraMode,
-          carRoot: carRig.root,
-          driverEyeLocal: carRig.cockpit.driverEyeLocal,
-          carOverrides: activeSpec.cameraOverrides,
-          state: vehicle,
-          lookBack: input.lookBack && phase === 'racing',
-          isTitleOrCountdown: phase === 'title',
-          elapsedSec,
-          dt: frameDt,
-          getRoadFloorY: (s) => track.getRoadFloorY(s),
-        });
-      }
-
-      const audioActive = !onFoot && (phase === 'countdown' || phase === 'racing');
-      audioRig.update(
-        vehicle,
-        activeSpec,
-        settings.assists.autoAccelerate && phase === 'racing' ? 1 : input.throttle,
-        settings.cameraMode,
-        activeZone.id,
-        settings.audio,
-        audioActive,
-        frameDt
-      );
-
-      if (phase === 'countdown' || phase === 'racing') {
-        const currentBoundary = track.getBoundaryById(activeRunZoneId);
-        const ttGold =
-          activeMode === 'timeTrial'
-            ? getTimeTrialMedals(currentBoundary.zone.id, currentBoundary.endS - currentBoundary.startS).goldSec
-            : null;
-        const canEnter = onFoot && Math.hypot(explorer.state.s - vehicle.s, explorer.state.d - vehicle.d) <= 5.2;
-        if (onFoot) {
-          inputController.setExplorerMode(true, canEnter);
-        }
-        const activeHint = performance.now() < exploreHintUntil ? exploreHint : null;
-        hud.update(vehicle, activeSpec, settings.assists.transmission, track, {
-          mode: activeMode,
-          position: currentPosition,
-          totalRacers,
-          raceTimeSec,
-          modeTimerSec: driftTimerSec,
-          endlessScore,
-          nearMissCombo: trafficPool.getComboCount(),
-          lookBack: input.lookBack,
-          tiltNotice,
-          radarDots: latestRadarDots,
-          rivalPositions: aiRivals.getRivalPositions(),
-          timeTrialGoldSec: ttGold,
-          hasGhostReplay: Boolean(activeReplayGhost && activeReplayGhost.length > 0),
-          onFoot,
-          canEnterCar: canEnter,
-          exploreHint: activeHint,
-          runStartS,
-          runFinishS,
-        });
-      }
-
-      renderer.render(scene, cameraRig.camera);
+    onRender(frameDt, alpha) {
+      renderFrame(frameDt, alpha);
     },
-
     onFpsSample(fps) {
       currentFps = fps;
       hud.setShowFps(settings.showFps, fps);
+      const activelyRacing =
+        sceneMode === 'race' &&
+        !document.hidden &&
+        (phase === 'countdown' || phase === 'racing');
+      const nextQuality = adaptiveQuality.update(fps, performance.now(), activelyRacing);
+      if (nextQuality && nextQuality !== activePreset.id) {
+        adaptiveQualityOverride = nextQuality;
+        applyQualityPreset();
+      }
+    },
+    onFrameStats(stats) {
+      perf.recordFrame(stats);
     },
   },
-  120,
-  0.05
+  { fixedHz: FIXED_HZ, maxFrameDt: MAX_FRAME_DT, maxSubSteps: MAX_SUB_STEPS }
 );
 
 const handleResize = (): void => {
@@ -1062,10 +1318,16 @@ const handleResize = (): void => {
   renderer.setSize(width, height, false);
   cameraRig.resize(width, height);
   garageStage.resize(width, height);
+  renderDirty = true;
+};
+
+const setAppHiddenCss = (hidden: boolean): void => {
+  document.documentElement.classList.toggle('app-hidden', hidden);
 };
 
 const handleVisibilityChange = (): void => {
   if (document.hidden) {
+    setAppHiddenCss(true);
     loop.stop();
     audioRig.suspend();
     inputController.resetInputs();
@@ -1073,12 +1335,31 @@ const handleVisibilityChange = (): void => {
     if (phase === 'racing') {
       phase = 'paused';
       inputController.setTouchVisible(false);
+      hideCountdownOverlay();
       openPauseModal();
     }
   } else {
+    setAppHiddenCss(false);
+    renderDirty = true;
     loop.start();
     audioRig.resume();
   }
+};
+
+const handlePageHide = (): void => {
+  setAppHiddenCss(true);
+  loop.stop();
+  audioRig.suspend();
+  inputController.resetInputs();
+  activeLookPointerId = null;
+};
+
+const handlePageShow = (): void => {
+  if (document.hidden) return;
+  setAppHiddenCss(false);
+  renderDirty = true;
+  loop.start();
+  audioRig.resume();
 };
 
 const unlockAudioGlobal = (): void => {
@@ -1089,13 +1370,117 @@ window.addEventListener('touchend', unlockAudioGlobal, { passive: true });
 
 window.addEventListener('resize', handleResize);
 document.addEventListener('visibilitychange', handleVisibilityChange);
+window.addEventListener('pagehide', handlePageHide);
+window.addEventListener('pageshow', handlePageShow);
+setAppHiddenCss(document.hidden);
 loop.start();
 
+interface PerfSnapshotWithContext extends ReturnType<PerformanceTelemetry['snapshot']> {
+  renderer: {
+    drawCalls: number;
+    triangles: number;
+    points: number;
+    lines: number;
+    geometries: number;
+    textures: number;
+    programs: number;
+    pixelRatio: number;
+    canvasWidth: number;
+    canvasHeight: number;
+  };
+  runtime: {
+    phase: GamePhase;
+    sceneMode: SceneMode;
+    mode: GameModeId;
+    zone: ZoneId;
+    quality: string;
+    activeQuality: QualityPresetId;
+    adaptiveOverride: QualityPresetId | null;
+    drawCallBudget: number;
+    dpr: number;
+    viewportWidth: number;
+    viewportHeight: number;
+    devicePixelRatio: number;
+    hardwareConcurrency: number;
+    deviceMemoryGb: number | null;
+    maxTouchPoints: number;
+    hidden: boolean;
+  };
+  memory: {
+    usedJSHeapMb: number;
+    totalJSHeapMb: number;
+    jsHeapSizeLimitMb: number;
+  } | null;
+}
+
+function buildPerfSnapshot(): PerfSnapshotWithContext {
+  const base = perf.snapshot();
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  const perfMemory = (performance as Performance & {
+    memory?: { usedJSHeapSize: number; totalJSHeapSize: number; jsHeapSizeLimit: number };
+  }).memory;
+  const activeZone = track.findZoneAt(onFoot ? explorer.state.s : vehicle.s);
+  return {
+    ...base,
+    renderer: {
+      drawCalls: renderer.info.render.calls,
+      triangles: renderer.info.render.triangles,
+      points: renderer.info.render.points,
+      lines: renderer.info.render.lines,
+      geometries: renderer.info.memory.geometries,
+      textures: renderer.info.memory.textures,
+      programs: renderer.info.programs?.length ?? 0,
+      pixelRatio: renderer.getPixelRatio(),
+      canvasWidth: renderer.domElement.width,
+      canvasHeight: renderer.domElement.height,
+    },
+    runtime: {
+      phase,
+      sceneMode,
+      mode: activeMode,
+      zone: activeZone.id,
+      quality: settings.quality,
+      activeQuality: activePreset.id,
+      adaptiveOverride: adaptiveQualityOverride,
+      drawCallBudget: activePreset.drawCallBudget,
+      dpr: Math.min(window.devicePixelRatio || 1, activePreset.dprCap),
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      devicePixelRatio: window.devicePixelRatio || 1,
+      hardwareConcurrency: navigator.hardwareConcurrency || 0,
+      deviceMemoryGb: typeof nav.deviceMemory === 'number' ? nav.deviceMemory : null,
+      maxTouchPoints: navigator.maxTouchPoints || 0,
+      hidden: document.hidden,
+    },
+    memory: perfMemory
+      ? {
+          usedJSHeapMb: Math.round((perfMemory.usedJSHeapSize / 1048576) * 10) / 10,
+          totalJSHeapMb: Math.round((perfMemory.totalJSHeapSize / 1048576) * 10) / 10,
+          jsHeapSizeLimitMb: Math.round((perfMemory.jsHeapSizeLimit / 1048576) * 10) / 10,
+        }
+      : null,
+  };
+}
+
+// Phase 0 baseline harness: call __KALINGA_PERF__.reset(), run a race, then snapshot().
+const debugWindow = window as unknown as {
+  __KALINGA_DEBUG__?: () => Record<string, number | string>;
+  __KALINGA_PERF__?: {
+    reset(): void;
+    snapshot(): PerfSnapshotWithContext;
+  };
+};
+debugWindow.__KALINGA_PERF__ = {
+  reset: () => perf.reset(),
+  snapshot: () => buildPerfSnapshot(),
+};
+
 // Read-only diagnostics handle exposing Gate 4 AI/traffic/ghost/audio telemetry and draw calls.
-(window as unknown as { __KALINGA_DEBUG__?: () => Record<string, number | string> }).__KALINGA_DEBUG__ = () => {
+debugWindow.__KALINGA_DEBUG__ = () => {
   const camInfo = cameraRig.getDebugInfo(activeSpec.cameraOverrides);
   const activeZone = track.findZoneAt(vehicle.s);
   const custom = getCarCustomization(settings, activeBaseSpec);
+  const perfSnap = perf.snapshot();
   return {
     phase,
     sceneMode,
@@ -1129,10 +1514,30 @@ loop.start();
     gear: vehicle.gear,
     rpm: Math.round(vehicle.rpm),
     fps: currentFps,
+    perfAvgFps: perfSnap.frames.avgFps,
+    frameMsP50: perfSnap.frames.p50Ms,
+    frameMsP95: perfSnap.frames.p95Ms,
+    frameMsP99: perfSnap.frames.p99Ms,
+    longFrames50: perfSnap.frames.longFrames50,
+    fixedStepsPerFrame: perfSnap.loop.fixedStepsPerFrameAvg,
+    catchUpFrames: perfSnap.loop.catchUpFrames,
+    droppedBacklogSec: perfSnap.loop.droppedBacklogSec,
+    perfFrames: perfSnap.frames.recordedFrames,
     near: cameraRig.camera.near,
     far: cameraRig.camera.far,
     quality: settings.quality,
+    activeQuality: activePreset.id,
+    adaptiveOverride: adaptiveQualityOverride ?? 'none',
+    adaptiveDowngrades: adaptiveQuality.getStats(performance.now()).downgrades,
+    adaptiveUpgrades: adaptiveQuality.getStats(performance.now()).upgrades,
+    particleBudget: particles.activeBudget,
+    landmarkQuality: landmarks.getQualityId(),
+    shadowMapSize: activePreset.shadowMapSize,
     presetBudget: activePreset.drawCallBudget,
-    anisotropyCap: clamp(safeAnisotropy, 1, 4),
+    anisotropyCap: clamp(
+      resolveSafeAnisotropy(renderer.capabilities.getMaxAnisotropy(), activePreset),
+      1,
+      4
+    ),
   };
 };

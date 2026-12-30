@@ -13,6 +13,7 @@ import type {
   UpgradeCategory,
 } from './types';
 import { clamp } from '../utils/math';
+import { recommendQualityPresetId } from './qualityPresets';
 
 const STORAGE_KEY = 'kalinga_apex_settings_v1';
 const CURRENT_SCHEMA_VERSION = 3;
@@ -120,7 +121,7 @@ export function createDefaultSettings(): StoredSettings {
   return {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     cameraMode: 'chaseNear',
-    quality: 'medium',
+    quality: recommendQualityPresetId(),
     controlLayout: 'buttons',
     showTouchOnDesktop: false,
     tiltSensitivity: 1.0,

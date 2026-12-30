@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { SplineTrack } from '../world/splineTrack';
+import type { SplineSample, SplineTrack } from '../world/splineTrack';
 import { clamp, damp } from '../utils/math';
 import { disposeObjectTree } from '../utils/dispose';
 
@@ -34,6 +34,9 @@ export class ExplorerCharacter {
   private readonly rightLeg = new THREE.Group();
   private readonly accentMat: THREE.MeshStandardMaterial;
   private readonly aoTex: THREE.CanvasTexture;
+  private sampleScratch: SplineSample | null = null;
+  private readonly tmpBasis = new THREE.Matrix4();
+  private readonly tmpForward = new THREE.Vector3();
 
   constructor(initialAccentHex: number) {
     this.root.visible = false;
@@ -230,8 +233,10 @@ export class ExplorerCharacter {
       this.state.headingYaw += diff * (1 - Math.exp(-11.0 * dt));
     }
 
+    const sampleScratch = this.sampleScratch ?? (this.sampleScratch = track.getSample(0));
+
     if (this.state.speedMps > 0.05) {
-      const sample = track.getSample(this.state.s);
+      const sample = track.getSample(this.state.s, sampleScratch);
       const ds = Math.cos(this.state.headingYaw) * this.state.speedMps * dt;
       const dd = Math.sin(this.state.headingYaw) * this.state.speedMps * dt;
       this.state.s = clamp(this.state.s + ds, 8, track.totalLength - 20);
@@ -260,7 +265,7 @@ export class ExplorerCharacter {
       this.state.walkPhase += this.state.speedMps * 2.15 * dt;
     }
 
-    const sample = track.getSample(this.state.s);
+    const sample = track.getSample(this.state.s, sampleScratch);
     let groundY = sample.position.y;
     // Smooth hop vault over the 0.92m guardrail parapet when crossing out onto beach/hills
     const nearWall = Math.abs(Math.abs(this.state.d) - (sample.halfWidth + sample.shoulderWidth + 0.15));
@@ -283,8 +288,9 @@ export class ExplorerCharacter {
       sample.position.z + sample.right.z * this.state.d
     );
 
-    const basis = new THREE.Matrix4().makeBasis(sample.right, sample.up, sample.tangent.clone().negate());
-    this.root.quaternion.setFromRotationMatrix(basis);
+    this.tmpForward.copy(sample.tangent).negate();
+    this.tmpBasis.makeBasis(sample.right, sample.up, this.tmpForward);
+    this.root.quaternion.setFromRotationMatrix(this.tmpBasis);
 
     // Smooth stride weight blending, forward lean while sprinting, turn banking & hip twist (zero robotic snap!)
     const speedFrac = clamp(this.state.speedMps / 9.8, 0, 1);

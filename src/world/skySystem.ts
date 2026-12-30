@@ -33,7 +33,36 @@ const SKY_FRAG = /* glsl */ `
   uniform vec3 uHorizonColor;
   uniform vec3 uSunColor;
   uniform vec3 uSunDir;
+  uniform float uTime;
+  uniform float uCloudAmount;
   varying vec3 vWorldDir;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+  float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+      mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+      u.y
+    );
+  }
+  float fbm(vec2 p) {
+    float sum = 0.0;
+    float amp = 0.5;
+    for (int i = 0; i < 4; i++) {
+      sum += valueNoise(p) * amp;
+      p = p * 2.03 + vec2(17.1, 9.2);
+      amp *= 0.5;
+    }
+    return sum;
+  }
+
   void main() {
     vec3 dir = normalize(vWorldDir);
     float h = clamp(dir.y, -0.1, 1.0);
@@ -44,11 +73,28 @@ const SKY_FRAG = /* glsl */ `
     // Atmospheric horizon haze band blends distant ridges & skylines naturally into sky
     float haze = pow(1.0 - smoothstep(-0.02, 0.14, h), 2.2) * 0.34;
     col = mix(col, uHorizonColor * 1.08, haze);
+
     float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
     float dayMask = smoothstep(0.14, 0.34, dot(uHorizonColor, vec3(0.299, 0.587, 0.114)));
+
+    // Procedural multi-octave cloud deck (zero textures, zero extra draw calls).
+    float cloudMask = 0.0;
+    if (dir.y > 0.005) {
+      vec2 cuv = dir.xz / (dir.y + 0.24) * 1.35 + vec2(uTime * 0.55, uTime * 0.16);
+      float n = fbm(cuv);
+      float base = fbm(cuv * 2.4 + vec2(4.1, 1.7));
+      float density = smoothstep(0.46, 0.76, n * 0.72 + base * 0.28);
+      cloudMask = density * smoothstep(0.005, 0.16, dir.y) * uCloudAmount;
+      vec3 cloudShade = mix(uMidColor * 0.74, uTopColor * 0.92, smoothstep(0.08, 0.68, dir.y));
+      float lit = smoothstep(0.3, 0.92, n * 0.75 + base * 0.25);
+      vec3 cloudLit = mix(uHorizonColor, vec3(1.0), 0.42) + uSunColor * (0.18 + 0.22 * pow(sunDot, 3.0));
+      vec3 cloudCol = mix(cloudShade, cloudLit, lit * 0.78);
+      col = mix(col, cloudCol, clamp(cloudMask, 0.0, 0.72));
+    }
+
     float halo = pow(sunDot, 16.0) * 0.42 * dayMask;
-    float disc = smoothstep(0.9965, 0.999, sunDot) * 1.35 * dayMask;
-    col += uSunColor * (halo + disc);
+    float disc = smoothstep(0.9965, 0.999, sunDot) * 1.35 * dayMask * (1.0 - clamp(cloudMask * 1.2, 0.0, 0.85));
+    col += uSunColor * (halo * (1.0 - clamp(cloudMask, 0.0, 0.55)) + disc);
     gl_FragColor = vec4(col, 1.0);
   }
 `;
@@ -98,9 +144,17 @@ export function createSkyEnvironment(
   groundBounce.rotation.x = -Math.PI / 2;
   envScene.add(groundBounce);
 
+  const horizonStrip = new THREE.Mesh(
+    new THREE.CylinderGeometry(24, 24, 5, 24, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0xe8b78a, side: THREE.BackSide })
+  );
+  horizonStrip.position.set(0, 1.2, 0);
+  envScene.add(horizonStrip);
+
   const envTarget = pmrem.fromScene(envScene, 0.04);
   const neutralEnvMap = envTarget.texture;
   scene.environment = neutralEnvMap;
+  scene.environmentIntensity = 0.9;
 
   pmrem.dispose();
   envScene.traverse((obj) => {
@@ -114,12 +168,17 @@ export function createSkyEnvironment(
   const targetSunDir = sunDirVec.clone();
   const tmpColor = new THREE.Color();
 
+  const cloudAmountFor = (p: ZonePalette): number =>
+    Math.max(0.16, Math.min(0.82, 0.78 - p.starVisibility * 0.62));
+
   const skyUniforms = {
     uTopColor: { value: new THREE.Color(initialPalette.skyTopHex) },
     uMidColor: { value: new THREE.Color(initialPalette.skyMidHex) },
     uHorizonColor: { value: new THREE.Color(initialPalette.skyHorizonHex) },
     uSunColor: { value: new THREE.Color(initialPalette.sunColorHex) },
     uSunDir: { value: sunDirVec.clone() },
+    uTime: { value: 0 },
+    uCloudAmount: { value: cloudAmountFor(initialPalette) },
   };
 
   const skyGeo = new THREE.SphereGeometry(1380, 24, 16);
@@ -252,6 +311,7 @@ export function createSkyEnvironment(
     hemiLight.groundColor.setHex(palette.hemiGroundHex);
     hemiLight.intensity = palette.hemiIntensity;
     renderer.toneMappingExposure = palette.exposure;
+    skyUniforms.uCloudAmount.value = cloudAmountFor(palette);
     starMat.opacity = palette.starVisibility;
     starsMesh.visible = palette.starVisibility > 0.02;
     moonMat.opacity = Math.max(0, (palette.starVisibility - 0.35) * 1.35);
@@ -275,6 +335,7 @@ export function createSkyEnvironment(
     hemiLight.groundColor.lerp(tmpColor.setHex(target.hemiGroundHex), k);
     hemiLight.intensity = lerp(hemiLight.intensity, target.hemiIntensity, k);
     renderer.toneMappingExposure = lerp(renderer.toneMappingExposure, target.exposure, k);
+    skyUniforms.uCloudAmount.value = lerp(skyUniforms.uCloudAmount.value, cloudAmountFor(target), k);
     starMat.opacity = lerp(starMat.opacity, target.starVisibility, k);
     starsMesh.visible = starMat.opacity > 0.02;
     moonMat.opacity = lerp(moonMat.opacity, Math.max(0, (target.starVisibility - 0.35) * 1.35), k);
@@ -293,6 +354,7 @@ export function createSkyEnvironment(
     skyMesh.position.copy(targetPos);
     starsMesh.position.copy(targetPos);
     moonSprite.position.set(targetPos.x + 560, targetPos.y + 390, targetPos.z - 840);
+    skyUniforms.uTime.value = performance.now() * 0.00002;
 
     sunLight.castShadow = activeShadows;
     if (sunLight.shadow.mapSize.x !== activeShadowSize) {

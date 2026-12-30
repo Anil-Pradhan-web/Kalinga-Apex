@@ -1,11 +1,19 @@
 import * as THREE from 'three';
-import type { QualityPreset } from '../core/types';
+import type { QualityPreset, ZoneId } from '../core/types';
 import type { SplineSample, SplineTrack } from './splineTrack';
-import { createGantryTexture, type RoadTextureBundle } from './textures';
+import {
+  createGantryTexture,
+  createRoadVariantTexture,
+  type RoadMarkingStyle,
+  type RoadTextureBundle,
+} from './textures';
+import { buildRoadsideProps } from './roadsideProps';
+import { boxGeoAt, mergePartGeometries } from '../utils/geometry';
 
 export interface RoadWorldHandle {
   group: THREE.Group;
   update(playerS: number): void;
+  setAnisotropy(anisotropy: number): void;
   dispose(): void;
 }
 
@@ -89,21 +97,81 @@ export function buildRoadWorldGroup(
   const samples = track.getAllSamples();
   const dummy = new THREE.Object3D();
 
-  // Main 4-lane asphalt deck: matte dry tarmac vs smoother worn tracks, restrained micro-normal
-  const deckMat = new THREE.MeshStandardMaterial({
-    map: textures.asphaltMap,
-    roughnessMap: textures.asphaltRoughness,
-    normalMap: textures.asphaltNormal,
-    normalScale: new THREE.Vector2(0.14, 0.14),
-    roughness: 0.9,
-    metalness: 0.06,
-  });
-  const deckMesh = new THREE.Mesh(
-    buildRibbonGeometry(samples, (s) => -s.halfWidth, (s) => s.halfWidth, () => 0, () => 0, 18),
-    deckMat
-  );
-  deckMesh.receiveShadow = true;
-  group.add(deckMesh);
+  // Zone-specific 4-lane asphalt decks: weathered urban tarmac, sun-bleached coastal highway,
+  // and narrow dam-crest road markings (shared roughness/normal maps for memory efficiency).
+  const markingStyleForZone = (zoneId: ZoneId): RoadMarkingStyle =>
+    zoneId === 'berhampur' || zoneId === 'bhubaneswar'
+      ? 'urban'
+      : zoneId === 'hirakud'
+        ? 'dam'
+        : 'coastal';
+
+  const variantTextures: Record<RoadMarkingStyle, THREE.Texture> = {
+    urban: createRoadVariantTexture('urban', anisotropy),
+    coastal: createRoadVariantTexture('coastal', anisotropy),
+    dam: createRoadVariantTexture('dam', anisotropy),
+  };
+  const deckMats: Record<RoadMarkingStyle, THREE.MeshStandardMaterial> = {
+    urban: new THREE.MeshStandardMaterial({
+      map: variantTextures.urban,
+      roughnessMap: textures.asphaltRoughness,
+      normalMap: textures.asphaltNormal,
+      normalScale: new THREE.Vector2(0.16, 0.16),
+      roughness: 0.9,
+      metalness: 0.06,
+    }),
+    coastal: new THREE.MeshStandardMaterial({
+      map: variantTextures.coastal,
+      roughnessMap: textures.asphaltRoughness,
+      normalMap: textures.asphaltNormal,
+      normalScale: new THREE.Vector2(0.13, 0.13),
+      roughness: 0.93,
+      metalness: 0.05,
+    }),
+    dam: new THREE.MeshStandardMaterial({
+      map: variantTextures.dam,
+      roughnessMap: textures.asphaltRoughness,
+      normalMap: textures.asphaltNormal,
+      normalScale: new THREE.Vector2(0.15, 0.15),
+      roughness: 0.88,
+      metalness: 0.06,
+    }),
+  };
+
+  // Partition sample ranges by zone boundaries so adjacent decks share boundary samples exactly.
+  {
+    let cursor = 0;
+    const ranges: { boundary: (typeof track.zoneBoundaries)[number]; startIdx: number; endIdx: number }[] = [];
+    for (const boundary of track.zoneBoundaries) {
+      const startIdx = Math.min(cursor, samples.length - 2);
+      let endIdx = startIdx;
+      while (endIdx < samples.length - 1 && samples[endIdx].s < boundary.endS) endIdx += 1;
+      if (endIdx === startIdx) endIdx = Math.min(samples.length - 1, startIdx + 1);
+      ranges.push({ boundary, startIdx, endIdx });
+      cursor = endIdx;
+    }
+    if (ranges.length > 0 && ranges[ranges.length - 1].endIdx < samples.length - 1) {
+      ranges[ranges.length - 1].endIdx = samples.length - 1;
+    }
+    for (const range of ranges) {
+      const zoneSamples = samples.slice(range.startIdx, range.endIdx + 1);
+      if (zoneSamples.length < 2) continue;
+      const style = markingStyleForZone(range.boundary.zone.id);
+      const deckMesh = new THREE.Mesh(
+        buildRibbonGeometry(
+          zoneSamples,
+          (s) => -s.halfWidth,
+          (s) => s.halfWidth,
+          () => 0,
+          () => 0,
+          style === 'dam' ? 20 : 22
+        ),
+        deckMats[style]
+      );
+      deckMesh.receiveShadow = true;
+      group.add(deckMesh);
+    }
+  }
 
   // Outer gravel / sandy shoulders tucked cleanly underneath asphalt edge (zero air-gap sky bleed & zero z-fighting!)
   const shoulderMat = new THREE.MeshStandardMaterial({
@@ -443,8 +511,7 @@ export function buildRoadWorldGroup(
       dummy.updateMatrix();
       lampHeadMesh.setMatrixAt(pIdx, dummy.matrix);
 
-      const useMagenta = sample.zone.id === 'bhubaneswar' && pIdx % 4 === 0;
-      lampColor.setHex(useMagenta ? 0xff4ad8 : sample.zone.palette.lampColorHex);
+      lampColor.setHex(sample.zone.palette.lampColorHex);
       lampHeadMesh.setColorAt(pIdx, lampColor);
       pIdx += 1;
     }
@@ -531,38 +598,40 @@ export function buildRoadWorldGroup(
       gGroup.quaternion.setFromRotationMatrix(basis);
 
       const span = sample.halfWidth * 2 + sample.shoulderWidth * 2 + 1.4;
-      const legGeo = new THREE.BoxGeometry(0.45, 9.2, 0.45);
-      const leftLeg = new THREE.Mesh(legGeo, trussMat);
-      leftLeg.position.set(-span / 2, 4.6, 0);
-      const rightLeg = new THREE.Mesh(legGeo, trussMat);
-      rightLeg.position.set(span / 2, 4.6, 0);
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(span + 0.6, 0.52, 0.52), trussMat);
-      beam.position.set(0, 8.95, 0);
+      // Merge both legs + cross beam into one truss draw call, and keep the board single-material
+      // so each gantry costs 3 draw calls instead of 9 (box material groups used to split faces).
+      const trussMesh = mergePartGeometries(
+        [
+          boxGeoAt(0.45, 9.2, 0.45, -span / 2, 4.6, 0),
+          boxGeoAt(0.45, 9.2, 0.45, span / 2, 4.6, 0),
+          boxGeoAt(span + 0.6, 0.52, 0.52, 0, 8.95, 0),
+        ],
+        trussMat
+      );
 
       const boardTex = createGantryTexture(gantry, anisotropy);
       gantryTextures.push(boardTex);
       const boardMat = new THREE.MeshBasicMaterial({ map: boardTex });
-      const board = new THREE.Mesh(new THREE.BoxGeometry(12.2, 3.0, 0.25), [
-        trussMat,
-        trussMat,
-        trussMat,
-        trussMat,
-        boardMat,
-        boardMat,
-      ]);
+      const board = new THREE.Mesh(new THREE.BoxGeometry(12.2, 3.0, 0.25), boardMat);
       board.position.set(0, 7.25, 0);
 
       const accentStrip = new THREE.Mesh(
         new THREE.BoxGeometry(span, 0.14, 0.14),
-        new THREE.MeshBasicMaterial({ color: gantry.isFinish ? 0x2de2ff : boundary.zone.palette.accentHex })
+        new THREE.MeshBasicMaterial({ color: gantry.isFinish ? 0xffd27a : boundary.zone.palette.accentHex })
       );
       accentStrip.position.set(0, 5.55, 0.16);
 
-      gGroup.add(leftLeg, rightLeg, beam, board, accentStrip);
+      if (trussMesh) gGroup.add(trussMesh);
+      gGroup.add(board, accentStrip);
       group.add(gGroup);
       gantryEntries.push({ s: absS, obj: gGroup });
     }
   }
+
+  // Roadside street furniture, shops, signboards, poles/wires, village houses, fields & palms
+  const roadsideProps = buildRoadsideProps(track, textures, preset, anisotropy);
+  group.add(roadsideProps.group);
+  roadsideProps.update(0);
 
   return {
     group,
@@ -570,9 +639,22 @@ export function buildRoadWorldGroup(
       for (const g of gantryEntries) {
         g.obj.visible = Math.abs(playerS - g.s) < 620;
       }
+      roadsideProps.update(playerS);
+    },
+    setAnisotropy(anisotropy: number) {
+      for (const style of ['urban', 'coastal', 'dam'] as const) {
+        variantTextures[style].anisotropy = anisotropy;
+        variantTextures[style].needsUpdate = true;
+      }
+      roadsideProps.setAnisotropy(anisotropy);
     },
     dispose() {
       for (const t of gantryTextures) t.dispose();
+      for (const style of ['urban', 'coastal', 'dam'] as const) {
+        variantTextures[style].dispose();
+        deckMats[style].dispose();
+      }
+      roadsideProps.dispose();
     },
   };
 }

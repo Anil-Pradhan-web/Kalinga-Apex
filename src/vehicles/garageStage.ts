@@ -10,6 +10,9 @@ export class GarageStage {
   private readonly turntable: THREE.Group;
   private readonly sharedCarbonMap: THREE.Texture;
   private readonly sharedCarbonRoughness: THREE.Texture;
+  private readonly keyLight: THREE.DirectionalLight;
+  private shadowMapSize = 1024;
+  private shadowsEnabled = true;
 
   private activeRig: SupercarRig | null = null;
   private orbitYaw = 2.48;
@@ -59,6 +62,7 @@ export class GarageStage {
     keyLight.shadow.camera.top = 5;
     keyLight.shadow.camera.bottom = -5;
     keyLight.shadow.bias = -0.0005;
+    this.keyLight = keyLight;
     this.scene.add(keyLight);
 
     const rimCyan = new THREE.DirectionalLight(0x47d4ff, 1.15);
@@ -178,6 +182,20 @@ export class GarageStage {
     this.viewportH = Math.max(1, height);
     this.camera.aspect = Math.max(0.5, this.viewportW / this.viewportH);
     this.camera.updateProjectionMatrix();
+  }
+
+  /** Applies active quality preset to showroom shadows without rebuilding the stage. */
+  setQuality(shadowsEnabled: boolean, shadowMapSize: number): void {
+    const nextSize = Math.max(256, Math.floor(shadowMapSize));
+    if (this.shadowsEnabled === shadowsEnabled && this.shadowMapSize === nextSize) return;
+    this.shadowsEnabled = shadowsEnabled;
+    this.shadowMapSize = nextSize;
+    this.keyLight.castShadow = shadowsEnabled;
+    if (this.keyLight.shadow.mapSize.x !== nextSize) {
+      this.keyLight.shadow.mapSize.set(nextSize, nextSize);
+      this.keyLight.shadow.map?.dispose();
+      this.keyLight.shadow.map = null;
+    }
   }
 
   update(dt: number): void {

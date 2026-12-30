@@ -38,6 +38,51 @@ export function mergePartGeometries(
   return mesh;
 }
 
+export interface ColoredGeometryPart {
+  geometry: THREE.BufferGeometry;
+  color: number;
+}
+
+/**
+ * Merges parts that use distinct flat colors into one geometry with a vertex-color
+ * attribute, allowing one shared vertex-colored material and a single draw call.
+ * Consumes (disposes) the input geometries, matching mergePartGeometries semantics.
+ */
+export function mergeVertexColoredParts(
+  parts: readonly ColoredGeometryPart[],
+  material: THREE.Material,
+  options?: { castShadow?: boolean; receiveShadow?: boolean }
+): THREE.Mesh | null {
+  if (parts.length === 0) return null;
+  const prepared: THREE.BufferGeometry[] = [];
+  const tmpColor = new THREE.Color();
+  for (const part of parts) {
+    const geo = part.geometry.index ? part.geometry.toNonIndexed() : part.geometry.clone();
+    if (!geo.getAttribute('normal')) geo.computeVertexNormals();
+    if (geo.getAttribute('uv')) geo.deleteAttribute('uv');
+    if (geo.getAttribute('uv1')) geo.deleteAttribute('uv1');
+    if (geo.getAttribute('color')) geo.deleteAttribute('color');
+    const count = geo.getAttribute('position').count;
+    const colors = new Float32Array(count * 3);
+    tmpColor.setHex(part.color);
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = tmpColor.r;
+      colors[i * 3 + 1] = tmpColor.g;
+      colors[i * 3 + 2] = tmpColor.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    prepared.push(geo);
+  }
+  for (const part of parts) part.geometry.dispose();
+  const merged = mergeGeometries(prepared, false);
+  for (const geo of prepared) geo.dispose();
+  if (!merged) return null;
+  const mesh = new THREE.Mesh(merged, material);
+  mesh.castShadow = options?.castShadow ?? false;
+  mesh.receiveShadow = options?.receiveShadow ?? false;
+  return mesh;
+}
+
 export function boxGeoAt(
   w: number,
   h: number,

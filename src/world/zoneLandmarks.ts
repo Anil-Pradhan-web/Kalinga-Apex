@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import type { QualityPreset, ZoneId } from '../core/types';
+import type { QualityPreset, QualityPresetId, ZoneId } from '../core/types';
 import type { SplineSample, SplineTrack, ZoneBoundary } from './splineTrack';
 import {
   createCoastalFoamTexture,
+  createHiFiGlassFacadeTexture,
   createKonarkStoneTexture,
   createLighthouseStripeTexture,
   createRadialGlowTexture,
@@ -12,12 +13,23 @@ import {
   createWaterWaveTexture,
   type RoadTextureBundle,
 } from './textures';
+import { buildBhubaneswarHiFiCity } from './landmarks/bhubaneswarCity';
+import { buildGopalpurCoast } from './landmarks/gopalpurCoast';
+import { buildHirakudDam } from './landmarks/hirakudDam';
+import {
+  buildBerhampurSilkCityExtras,
+  buildChilikaLagoon,
+  buildKonarkHeritageExtras,
+} from './landmarks/heritageZones';
 import { boxGeoAt, mergePartGeometries } from '../utils/geometry';
+import { disposeObjectTree } from '../utils/dispose';
 import { createRng } from '../utils/prng';
 
 export interface ZoneLandmarksController {
   group: THREE.Group;
   update(playerS: number, dt: number, elapsedSec: number): void;
+  setQuality(preset: QualityPreset): void;
+  getQualityId(): QualityPresetId;
   dispose(): void;
 }
 
@@ -350,7 +362,7 @@ function buildSkylineCluster(
       const neonColor = new THREE.Color();
       for (let i = 0; i < stripMatrices.length; i++) {
         stripInst.setMatrixAt(i, stripMatrices[i]);
-        neonColor.setHex(i % 2 === 0 ? 0x2de2ff : 0xff3dc8);
+        neonColor.setHex(i % 2 === 0 ? 0xffd9a3 : 0xffe9c4);
         stripInst.setColorAt(i, neonColor);
       }
       stripInst.instanceMatrix.needsUpdate = true;
@@ -392,6 +404,10 @@ function buildKonarkWheelArch(
     stoneParts.push(boxGeoAt(3.1, 1.3, 3.2, side * halfSpan, 0.65, 0));
     stoneParts.push(boxGeoAt(2.5, 1.0, 2.7, side * halfSpan, 1.8, 0));
     stoneParts.push(boxGeoAt(2.05, 11.4, 2.25, side * halfSpan, 7.6, 0));
+    // Stylized galloping stone chariot horse silhouettes flanking plinths (Surya's chariot motif)
+    stoneParts.push(boxGeoAt(1.2, 1.6, 2.8, side * (halfSpan - 1.9), 1.45, 2.5));
+    stoneParts.push(boxGeoAt(0.85, 1.5, 1.1, side * (halfSpan - 1.9), 2.55, 3.4, -0.35));
+    stoneParts.push(boxGeoAt(0.75, 0.9, 1.3, side * (halfSpan - 1.9), 3.15, 3.85, 0.2));
     const disc = new THREE.TorusGeometry(1.55, 0.14, 8, 16);
     disc.translate(side * (halfSpan - 0.1), 5.8, 1.18);
     glowParts.push(disc);
@@ -453,12 +469,19 @@ function createSpillwayMistPoints(
 } {
   const rng = createRng(9400);
   const positions = new Float32Array(count * 3);
-  const seeds = Array.from({ length: count }, () => ({
-    s: rng.range(boundary.startS + 140, boundary.endS - 60),
-    d: rng.range(16, 48),
-    speed: rng.range(0.55, 1.35),
-    phase: rng.range(0, 1),
-  }));
+  const seeds = Array.from({ length: count }, () => {
+    const sample = track.getSample(rng.range(boundary.startS + 140, boundary.endS - 60));
+    return {
+      baseX: sample.position.x,
+      baseY: sample.position.y,
+      baseZ: sample.position.z,
+      rightX: sample.right.x,
+      rightZ: sample.right.z,
+      d: rng.range(16, 48),
+      speed: rng.range(0.55, 1.35),
+      phase: rng.range(0, 1),
+    };
+  });
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   const mat = new THREE.PointsMaterial({
@@ -479,11 +502,11 @@ function createSpillwayMistPoints(
       for (let i = 0; i < count; i++) {
         const m = seeds[i];
         const cycle = (m.phase + elapsedSec * 0.14 * m.speed) % 1;
-        const sample = track.getSample(m.s);
+        const lateral = m.d + cycle * 12;
         const pi = i * 3;
-        positions[pi] = sample.position.x + sample.right.x * (m.d + cycle * 14);
-        positions[pi + 1] = sample.position.y - 9 + cycle * 18;
-        positions[pi + 2] = sample.position.z + sample.right.z * (m.d + cycle * 14);
+        positions[pi] = m.baseX + m.rightX * lateral;
+        positions[pi + 1] = m.baseY - 4 + cycle * 19;
+        positions[pi + 2] = m.baseZ + m.rightZ * lateral;
       }
       (geo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
     },
@@ -501,9 +524,11 @@ export function buildZoneLandmarks(
   anisotropy: number
 ): ZoneLandmarksController {
   const root = new THREE.Group();
-  const sections: LandmarkSection[] = [];
+  let sections: LandmarkSection[] = [];
+  let currentQualityId: QualityPresetId | null = null;
+  let updateIntervalSec = 0;
+  const lastSectionUpdate = new Map<LandmarkSection, number>();
   const disposableTextures: THREE.Texture[] = [];
-  const extraDisposables: { dispose(): void }[] = [];
 
   const waterTex = createWaterWaveTexture(anisotropy);
   const waterNormal = createWaterNormalTexture(anisotropy);
@@ -511,6 +536,7 @@ export function buildZoneLandmarks(
   const foamTex = createSpillwayFoamTexture(anisotropy);
   const surfFoamTex = createCoastalFoamTexture(anisotropy);
   const konarkStoneTex = createKonarkStoneTexture(anisotropy);
+  const hifiGlassTex = createHiFiGlassFacadeTexture(anisotropy);
   const puffTex = createSoftPuffTexture();
   const warmGlowTex = createRadialGlowTexture('rgba(255, 245, 214, 0.92)');
   const beamTex = createRadialGlowTexture('rgba(255, 238, 178, 0.58)');
@@ -521,11 +547,29 @@ export function buildZoneLandmarks(
     foamTex,
     surfFoamTex,
     konarkStoneTex,
+    hifiGlassTex,
     puffTex,
     warmGlowTex,
     beamTex
   );
 
+  const sharedTextures = new Set<THREE.Texture>([...disposableTextures, ...Object.values(textures)]);
+  const disposeContent = (): void => {
+    disposeObjectTree(root, sharedTextures);
+    root.clear();
+    sections = [];
+    lastSectionUpdate.clear();
+  };
+
+  const rebuildSections = (preset: QualityPreset): void => {
+    disposeContent();
+    currentQualityId = preset.id;
+    updateIntervalSec =
+      preset.id === 'low' ? 1 / 30 : preset.id === 'medium' ? 1 / 45 : 0;
+    buildSections(preset);
+  };
+
+  const buildSections = (preset: QualityPreset): void => {
   for (const boundary of track.zoneBoundaries) {
     const zId = boundary.zone.id;
     const group = new THREE.Group();
@@ -565,283 +609,50 @@ export function buildZoneLandmarks(
       }
       poolInst.instanceMatrix.needsUpdate = true;
       group.add(poolInst);
+      group.add(buildBerhampurSilkCityExtras(track, boundary));
       sections.push({ zoneId: zId, boundary, group });
     } else if (zId === 'gopalpur') {
       group.add(buildMultiTierTrees(track, boundary, Math.max(26, Math.floor(90 * preset.propDensity)), 'left', 13.5, 42, true, 5100));
-
-      const beachSand = new THREE.Mesh(
-        buildOffsetRibbon(samples, 9.5, 42, -0.18, -1.65, 22),
-        new THREE.MeshStandardMaterial({ color: 0xdfb67c, roughness: 0.94, metalness: 0.02 })
+      const coast = buildGopalpurCoast(
+        track,
+        boundary,
+        samples,
+        { lighthouseTex, waterTex, waterNormal, surfFoamTex, beamTex },
+        preset
       );
-      const surfRibbon = new THREE.Mesh(
-        buildOffsetRibbon(samples, 37, 50, -1.5, -1.65, 24),
-        new THREE.MeshBasicMaterial({
-          map: surfFoamTex,
-          transparent: true,
-          opacity: 0.78,
-          depthWrite: false,
-        })
-      );
-      const bayOfBengal = new THREE.Mesh(
-        buildOffsetRibbon(samples, 38, 460, -1.62, -1.9, 64),
-        new THREE.MeshStandardMaterial({
-          map: waterTex,
-          normalMap: waterNormal,
-          normalScale: new THREE.Vector2(0.42, 0.42),
-          color: 0x2270a3,
-          roughness: 0.16,
-          metalness: 0.45,
-        })
-      );
-      group.add(beachSand, bayOfBengal, surfRibbon);
-
-      // Iconic Gopalpur-on-Sea ~45 m red-and-white striped lighthouse with tapered volumetric light beam (no bowtie cones!)
-      const lhSample = track.getSample(boundary.startS + 840);
-      const lighthouse = new THREE.Group();
-      lighthouse.position.copy(lhSample.position).addScaledVector(lhSample.right, 33);
-      lighthouse.position.y -= 1.2;
-
-      const towerParts: THREE.BufferGeometry[] = [];
-      const base = new THREE.CylinderGeometry(4.9, 6.2, 5.5, 16);
-      base.translate(0, 2.75, 0);
-      const shaft = new THREE.CylinderGeometry(2.6, 4.3, 39, 18);
-      shaft.translate(0, 24.5, 0);
-      towerParts.push(base, shaft);
-      const mergedTower = mergePartGeometries(
-        towerParts,
-        new THREE.MeshStandardMaterial({ map: lighthouseTex, roughness: 0.7, metalness: 0.06 }),
-        { keepUvs: true }
-      );
-      if (mergedTower) lighthouse.add(mergedTower);
-
-      const darkMetalParts: THREE.BufferGeometry[] = [];
-      const gallery = new THREE.CylinderGeometry(3.85, 3.25, 1.6, 18);
-      gallery.translate(0, 44.2, 0);
-      const rail = new THREE.TorusGeometry(3.75, 0.12, 6, 18);
-      rail.rotateX(Math.PI / 2);
-      rail.translate(0, 45.6, 0);
-      darkMetalParts.push(gallery, rail);
-      const mergedMetal = mergePartGeometries(
-        darkMetalParts,
-        new THREE.MeshStandardMaterial({ color: 0x252b34, roughness: 0.48, metalness: 0.72 })
-      );
-      if (mergedMetal) lighthouse.add(mergedMetal);
-
-      const lantern = new THREE.Mesh(
-        new THREE.CylinderGeometry(2.25, 2.25, 3.2, 14),
-        new THREE.MeshBasicMaterial({ color: 0xfff0be })
-      );
-      lantern.position.y = 46.2;
-      const dome = new THREE.Mesh(
-        new THREE.ConeGeometry(2.9, 2.9, 14),
-        new THREE.MeshStandardMaterial({ color: 0xd93228, roughness: 0.42 })
-      );
-      dome.position.y = 49.0;
-
-      // Soft rotating volumetric light beam using gradient-alpha cross planes (no hard bowtie edges!)
-      const beamPivot = new THREE.Group();
-      beamPivot.position.set(0, 46.2, 0);
-      const beamMat = new THREE.MeshBasicMaterial({
-        map: beamTex,
-        transparent: true,
-        opacity: 0.34,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      for (const dir of [-1, 1]) {
-        const horizPlane = new THREE.Mesh(new THREE.PlaneGeometry(88, 16), beamMat);
-        horizPlane.position.x = dir * 44;
-        horizPlane.rotation.x = -Math.PI / 2;
-        const vertPlane = new THREE.Mesh(new THREE.PlaneGeometry(88, 12), beamMat);
-        vertPlane.position.x = dir * 44;
-        beamPivot.add(horizPlane, vertPlane);
-      }
-
-      lighthouse.add(lantern, dome, beamPivot);
-      group.add(lighthouse);
-
-      // Coastal shack / villa silhouettes with per-instance color jitter & recessed window band
-      const shackInst = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(7.5, 4.2, 9.5),
-        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 }),
-        10
-      );
-      const shackWinInst = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(7.62, 0.9, 5.2),
-        new THREE.MeshStandardMaterial({ color: 0x22262e, roughness: 0.25, metalness: 0.6, emissive: new THREE.Color(0xffbd6b), emissiveIntensity: 0.35 }),
-        10
-      );
-      const roofInst = new THREE.InstancedMesh(
-        new THREE.ConeGeometry(6.6, 2.6, 4),
-        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }),
-        10
-      );
-      const wallPalette = [0xe4d2ba, 0xd8c1a3, 0xcebda6, 0xe8d9c8];
-      const roofPalette = [0x8f4c32, 0x7a412d, 0x99593b, 0x6c4230];
-      const sc = new THREE.Color();
-      const dummy = new THREE.Object3D();
-      for (let i = 0; i < 10; i++) {
-        const sm = track.getSample(boundary.startS + 180 + i * 155);
-        dummy.position.copy(sm.position).addScaledVector(sm.right, -28 - (i % 2) * 14);
-        dummy.position.y += 1.6;
-        dummy.rotation.set(0, Math.atan2(sm.tangent.x, sm.tangent.z), 0);
-        const hScale = 0.88 + ((i * 7) % 5) * 0.08;
-        dummy.scale.set(1, hScale, 1);
-        dummy.updateMatrix();
-        shackInst.setMatrixAt(i, dummy.matrix);
-        shackInst.setColorAt(i, sc.setHex(wallPalette[i % wallPalette.length]));
-        dummy.position.y += 0.35;
-        dummy.updateMatrix();
-        shackWinInst.setMatrixAt(i, dummy.matrix);
-        dummy.position.y += 2.85 * hScale;
-        dummy.rotation.y += Math.PI / 4;
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        roofInst.setMatrixAt(i, dummy.matrix);
-        roofInst.setColorAt(i, sc.setHex(roofPalette[i % roofPalette.length]));
-      }
-      shackInst.instanceMatrix.needsUpdate = true;
-      shackWinInst.instanceMatrix.needsUpdate = true;
-      roofInst.instanceMatrix.needsUpdate = true;
-      if (shackInst.instanceColor) shackInst.instanceColor.needsUpdate = true;
-      if (roofInst.instanceColor) roofInst.instanceColor.needsUpdate = true;
-      group.add(shackInst, shackWinInst, roofInst);
-
+      group.add(coast.group);
       sections.push({
         zoneId: zId,
         boundary,
         group,
         update(elapsedSec) {
-          beamPivot.rotation.y = elapsedSec * 0.55;
-          waterTex.offset.y = elapsedSec * 0.04;
-          waterNormal.offset.y = elapsedSec * 0.055;
-          waterNormal.offset.x = Math.sin(elapsedSec * 0.18) * 0.06;
-          surfFoamTex.offset.y = elapsedSec * 0.08;
+          coast.update(elapsedSec);
         },
       });
     } else if (zId === 'chilika') {
       // Ridged multi-peak Eastern Ghats mountain range on LEFT (-d) with elevation vertex coloring
       group.add(buildRidgedRangeMesh(samples, -108, -285, -3.5, 68, 2.4, 0x1d3b2b, 0x2f5439, 0x525d56));
-      // Distant hazy Kalijai / Nalabana island silhouette across lagoon RIGHT
+      // Distant hazy Nalabana island ridge across lagoon RIGHT
       group.add(buildRidgedRangeMesh(samples.slice(12, Math.max(20, samples.length - 14)), 220, 320, -2.5, 28, 7.1, 0x26333d, 0x3b4852, 0x5d6172));
-
-      const lagoon = new THREE.Mesh(
-        buildOffsetRibbon(samples, 11.2, 480, -0.95, -1.1, 56),
-        new THREE.MeshStandardMaterial({
-          map: waterTex,
-          normalMap: waterNormal,
-          normalScale: new THREE.Vector2(0.32, 0.32),
-          color: 0x2d6e80,
-          roughness: 0.14,
-          metalness: 0.52,
-        })
+      const chilika = buildChilikaLagoon(
+        track,
+        boundary,
+        samples,
+        { waterTex, waterNormal, surfFoamTex },
+        preset
       );
-      const reedEdge = new THREE.Mesh(
-        buildOffsetRibbon(samples, 10.6, 15.2, -0.78, -0.96, 18),
-        new THREE.MeshBasicMaterial({ map: surfFoamTex, color: 0xa4d4c8, transparent: true, opacity: 0.34, depthWrite: false })
-      );
-      group.add(lagoon, reedEdge);
-
-      // Traditional wooden nauka fishing boats locked STRICTLY >= 44 m off-road (zero barrier clipping!)
-      const rng = createRng(6200);
-      const boatCount = 14;
-      const boatHulls = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(1.75, 0.72, 5.8),
-        new THREE.MeshStandardMaterial({ color: 0x5c3c28, roughness: 0.85 }),
-        boatCount
-      );
-      const boatCanopies = new THREE.InstancedMesh(
-        new THREE.CylinderGeometry(0.95, 0.95, 2.5, 6, 1, false, 0, Math.PI),
-        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 }),
-        boatCount
-      );
-      const boatWakes = new THREE.InstancedMesh(
-        new THREE.PlaneGeometry(3.2, 11),
-        new THREE.MeshBasicMaterial({ color: 0xe6f6ff, transparent: true, opacity: 0.22, depthWrite: false }),
-        boatCount
-      );
-      const boatColors = [0x2a7ec9, 0xd45a3b, 0x2c9c78, 0xe8b546];
-      const bColor = new THREE.Color();
-      const dummy = new THREE.Object3D();
-      for (let i = 0; i < boatCount; i++) {
-        const s = rng.range(boundary.startS + 80, boundary.endS - 80);
-        const sample = track.getSample(s);
-        const dist = rng.range(44, 138);
-        const yaw = rng.range(0, Math.PI * 2);
-        dummy.position.copy(sample.position).addScaledVector(sample.right, dist);
-        dummy.position.y = sample.position.y - 0.6;
-        dummy.rotation.set(0, yaw, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        boatHulls.setMatrixAt(i, dummy.matrix);
-
-        dummy.position.y = sample.position.y - 0.9;
-        dummy.rotation.set(-Math.PI / 2, 0, yaw);
-        dummy.updateMatrix();
-        boatWakes.setMatrixAt(i, dummy.matrix);
-
-        dummy.position.y = sample.position.y - 0.05;
-        dummy.rotation.set(Math.PI / 2, yaw, 0);
-        dummy.updateMatrix();
-        boatCanopies.setMatrixAt(i, dummy.matrix);
-        bColor.setHex(rng.pick(boatColors));
-        boatCanopies.setColorAt(i, bColor);
-      }
-      boatHulls.instanceMatrix.needsUpdate = true;
-      boatCanopies.instanceMatrix.needsUpdate = true;
-      boatWakes.instanceMatrix.needsUpdate = true;
-      if (boatCanopies.instanceColor) boatCanopies.instanceColor.needsUpdate = true;
-      group.add(boatHulls, boatCanopies, boatWakes);
-
-      // Gliding migratory bird flocks overhead in loose V-formations
-      const birdCount = 24;
-      const birdInst = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(1.9, 0.14, 0.48),
-        new THREE.MeshBasicMaterial({ color: 0xffeef4 }),
-        birdCount
-      );
-      const birdSeeds = Array.from({ length: birdCount }, (_, idx) => ({
-        s: boundary.startS + 260 + Math.floor(idx / 6) * 320 + (idx % 6) * 18,
-        d: 24 + (idx % 6) * 8 + (idx % 2 === 0 ? -1 : 1) * 4,
-        y: 22 + (idx % 3) * 4,
-        phase: rng.range(0, Math.PI * 2),
-      }));
-      group.add(birdInst);
-
+      group.add(chilika.group);
       sections.push({
         zoneId: zId,
         boundary,
         group,
         update(elapsedSec) {
-          waterTex.offset.y = elapsedSec * 0.025;
-          waterNormal.offset.y = elapsedSec * 0.032;
-          for (let i = 0; i < birdCount; i++) {
-            const b = birdSeeds[i];
-            const sample = track.getSample(b.s);
-            dummy.position.copy(sample.position).addScaledVector(sample.right, b.d + Math.sin(elapsedSec * 0.42 + b.phase) * 12);
-            dummy.position.y = sample.position.y + b.y + Math.sin(elapsedSec * 1.4 + b.phase) * 1.8;
-            dummy.rotation.set(Math.sin(elapsedSec * 5.2 + b.phase) * 0.18, 0, Math.sin(elapsedSec * 5.2 + b.phase) * 0.28);
-            dummy.scale.set(1, 1, 1);
-            dummy.updateMatrix();
-            birdInst.setMatrixAt(i, dummy.matrix);
-          }
-          birdInst.instanceMatrix.needsUpdate = true;
+          chilika.update(elapsedSec);
         },
       });
     } else if (zId === 'bhubaneswar') {
-      // Clear RIGHT (+d) skyline sightline corridor [480..1520] so Dhauli Shanti Stupa glows UNOBSTRUCTED 800m+ ahead!
-      group.add(
-        buildSkylineCluster(
-          track,
-          boundary,
-          textures,
-          Math.max(24, Math.floor(78 * preset.propDensity)),
-          true,
-          7300,
-          [480, 1520]
-        )
-      );
+      // Hi-Fi Smart City skyline & Smart Janpath (keeps Dhauli RIGHT corridor [480..1520] open!)
+      group.add(buildBhubaneswarHiFiCity(track, boundary, hifiGlassTex, preset));
 
       // Authentic grounded DHAULI SHANTI STUPA (1972 Nipponzan Myohoji design: flat-topped hill, broad terrace,
       // 4 arched Buddha niches, hemispherical anda dome, harmika + 5 chhatri umbrellas, 18-step stairs, 8 guarding lions!)
@@ -1107,6 +918,7 @@ export function buildZoneLandmarks(
         const archSample = track.getSample(boundary.startS + gantry.offsetM);
         group.add(buildKonarkWheelArch(archSample, stoneMat, goldGlowMat));
       }
+      group.add(buildKonarkHeritageExtras(track, boundary, stoneMat, goldGlowMat, preset));
       sections.push({
         zoneId: zId,
         boundary,
@@ -1121,103 +933,18 @@ export function buildZoneLandmarks(
       // Distant opposite-bank misty dawn hills across calm reservoir LEFT (-d)
       group.add(buildRidgedRangeMesh(samples, -320, -450, -4.0, 42, 4.7, 0x2c4a62, 0x456b87, 0x7a9eb8));
 
-      const reservoir = new THREE.Mesh(
-        buildOffsetRibbon(samples, -460, -10.0, -2.2, -1.8, 70),
-        new THREE.MeshStandardMaterial({
-          map: waterTex,
-          normalMap: waterNormal,
-          normalScale: new THREE.Vector2(0.28, 0.28),
-          color: 0x2d74a3,
-          roughness: 0.12,
-          metalness: 0.52,
-        })
+      const dam = buildHirakudDam(
+        track,
+        boundary,
+        samples,
+        { concreteMap: textures.concreteMap, waterTex, waterNormal, foamTex },
+        preset
       );
-      const damWallLeft = new THREE.Mesh(
-        buildOffsetRibbon(samples, -10.4, -8.8, -11.5, -0.3, 14),
-        new THREE.MeshStandardMaterial({ map: textures.concreteMap, color: 0x87929c, roughness: 0.86 })
-      );
-      const spillwayChute = new THREE.Mesh(
-        buildOffsetRibbon(samples, 9.2, 64, -0.8, -16.8, 22),
-        new THREE.MeshStandardMaterial({
-          map: foamTex,
-          color: 0xeaf8ff,
-          roughness: 0.3,
-          transparent: true,
-          opacity: 0.94,
-        })
-      );
-      const downstreamRiver = new THREE.Mesh(
-        buildOffsetRibbon(samples, 60, 400, -15.5, -16.0, 56),
-        new THREE.MeshStandardMaterial({
-          map: waterTex,
-          normalMap: waterNormal,
-          normalScale: new THREE.Vector2(0.38, 0.38),
-          color: 0x3b80a6,
-          roughness: 0.22,
-          metalness: 0.36,
-        })
-      );
-      group.add(reservoir, damWallLeft, spillwayChute, downstreamRiver);
-
-      // Tapered concrete spillway buttress piers (~24 m spacing) + dark steel radial sluice gate silhouettes
-      const dummy = new THREE.Object3D();
-      const pierMatrices: THREE.Matrix4[] = [];
-      const gateMatrices: THREE.Matrix4[] = [];
-      for (let localS = 120; localS < boundary.endS - boundary.startS - 60; localS += 24) {
-        const sample = track.getSample(boundary.startS + localS);
-        const yaw = Math.atan2(sample.tangent.x, sample.tangent.z);
-        dummy.position.copy(sample.position).addScaledVector(sample.right, 12.2);
-        dummy.position.y -= 8.0;
-        dummy.rotation.set(0, yaw, 0);
-        dummy.scale.set(3.2, 14.5, 2.2);
-        dummy.updateMatrix();
-        pierMatrices.push(dummy.matrix.clone());
-
-        dummy.position.copy(sample.position).addScaledVector(sample.right, 12.0);
-        dummy.position.y -= 5.4;
-        dummy.scale.set(1.2, 4.8, 20.5);
-        dummy.updateMatrix();
-        gateMatrices.push(dummy.matrix.clone());
-      }
-      if (pierMatrices.length > 0) {
-        const pierInst = new THREE.InstancedMesh(
-          new THREE.BoxGeometry(1, 1, 1),
-          new THREE.MeshStandardMaterial({ map: textures.concreteMap, color: 0x7b8896, roughness: 0.84 }),
-          pierMatrices.length
-        );
-        const gateInst = new THREE.InstancedMesh(
-          new THREE.BoxGeometry(1, 1, 1),
-          new THREE.MeshStandardMaterial({ color: 0x24303c, roughness: 0.45, metalness: 0.72 }),
-          gateMatrices.length
-        );
-        pierMatrices.forEach((m, i) => pierInst.setMatrixAt(i, m));
-        gateMatrices.forEach((m, i) => gateInst.setMatrixAt(i, m));
-        pierInst.instanceMatrix.needsUpdate = true;
-        gateInst.instanceMatrix.needsUpdate = true;
-        group.add(pierInst, gateInst);
-      }
-
-      // Iconic Hirakud concrete observation / water tower near finish
-      const towerSample = track.getSample(boundary.endS - 180);
-      const watchTower = new THREE.Group();
-      watchTower.position.copy(towerSample.position).addScaledVector(towerSample.right, -15);
-      const shaft = new THREE.Mesh(
-        new THREE.CylinderGeometry(2.1, 2.9, 24, 14),
-        new THREE.MeshStandardMaterial({ map: textures.concreteMap, color: 0xd0d8e0, roughness: 0.68 })
-      );
-      shaft.position.y = 9;
-      const cap = new THREE.Mesh(
-        new THREE.CylinderGeometry(4.6, 3.8, 4.4, 14),
-        new THREE.MeshStandardMaterial({ color: 0x2f5f8f, roughness: 0.5 })
-      );
-      cap.position.y = 22.4;
-      watchTower.add(shaft, cap);
-      group.add(watchTower);
+      group.add(dam.group);
 
       // Soft billowing radial spillway mist sprites (replaces giant hexagonal Icosahedrons!)
       const mistCount = Math.max(36, Math.floor(88 * preset.particleBudget));
       const mist = createSpillwayMistPoints(track, boundary, mistCount, puffTex);
-      extraDisposables.push(mist);
       group.add(mist.points);
 
       sections.push({
@@ -1225,9 +952,7 @@ export function buildZoneLandmarks(
         boundary,
         group,
         update(elapsedSec) {
-          foamTex.offset.y = -elapsedSec * 0.58;
-          waterTex.offset.y = elapsedSec * 0.025;
-          waterNormal.offset.y = elapsedSec * 0.032;
+          dam.update(elapsedSec);
           mist.update(elapsedSec);
         },
       });
@@ -1235,20 +960,35 @@ export function buildZoneLandmarks(
 
     root.add(group);
   }
+  };
+
+  rebuildSections(preset);
 
   return {
     group: root,
     update(playerS, dt, elapsedSec) {
       for (const sec of sections) {
         const visible = Math.abs(playerS - sec.boundary.midS) <= sec.boundary.halfLen + 1150;
-        sec.group.visible = visible;
-        if (visible && sec.update) {
-          sec.update(elapsedSec, dt);
+        if (sec.group.visible !== visible) {
+          sec.group.visible = visible;
+          if (visible) lastSectionUpdate.set(sec, -Infinity);
         }
+        if (!visible || !sec.update) continue;
+        const last = lastSectionUpdate.get(sec) ?? -Infinity;
+        if (updateIntervalSec > 0 && elapsedSec - last < updateIntervalSec) continue;
+        lastSectionUpdate.set(sec, elapsedSec);
+        sec.update(elapsedSec, dt);
       }
     },
+    setQuality(nextPreset) {
+      if (nextPreset.id === currentQualityId) return;
+      rebuildSections(nextPreset);
+    },
+    getQualityId() {
+      return currentQualityId ?? preset.id;
+    },
     dispose() {
-      for (const d of extraDisposables) d.dispose();
+      disposeContent();
       for (const t of disposableTextures) t.dispose();
     },
   };

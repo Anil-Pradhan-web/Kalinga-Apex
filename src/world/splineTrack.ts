@@ -155,7 +155,7 @@ export class SplineTrack {
     return this.zoneBoundaries[idx + 1].zone;
   }
 
-  getSample(s: number): SplineSample {
+  getSample(s: number, out?: SplineSample): SplineSample {
     const clampedS = clamp(s, 0, this.totalLength);
     const fIdx = clampedS / LUT_STEP_M;
     const idx = Math.floor(fIdx);
@@ -164,25 +164,48 @@ export class SplineTrack {
     const b = this.samples[nextIdx];
     const t = fIdx - idx;
 
-    return {
-      s: clampedS,
-      position: new THREE.Vector3().lerpVectors(a.position, b.position, t),
-      tangent: new THREE.Vector3().lerpVectors(a.tangent, b.tangent, t).normalize(),
-      right: new THREE.Vector3().lerpVectors(a.right, b.right, t).normalize(),
-      up: new THREE.Vector3().lerpVectors(a.up, b.up, t).normalize(),
-      curvature: lerp(a.curvature, b.curvature, t),
-      slope: lerp(a.slope, b.slope, t),
-      bankRad: lerp(a.bankRad, b.bankRad, t),
-      halfWidth: lerp(a.halfWidth, b.halfWidth, t),
-      shoulderWidth: lerp(a.shoulderWidth, b.shoulderWidth, t),
-      isFlyover: a.isFlyover || b.isFlyover,
-      isExpansionJoint: a.isExpansionJoint,
-      zone: a.zone,
-    };
+    const target: SplineSample =
+      out ??
+      {
+        s: clampedS,
+        position: new THREE.Vector3(),
+        tangent: new THREE.Vector3(),
+        right: new THREE.Vector3(),
+        up: new THREE.Vector3(),
+        curvature: 0,
+        slope: 0,
+        bankRad: 0,
+        halfWidth: 0,
+        shoulderWidth: 0,
+        isFlyover: false,
+        isExpansionJoint: false,
+        zone: a.zone,
+      };
+
+    target.s = clampedS;
+    target.position.lerpVectors(a.position, b.position, t);
+    target.tangent.lerpVectors(a.tangent, b.tangent, t).normalize();
+    target.right.lerpVectors(a.right, b.right, t).normalize();
+    target.up.lerpVectors(a.up, b.up, t).normalize();
+    target.curvature = lerp(a.curvature, b.curvature, t);
+    target.slope = lerp(a.slope, b.slope, t);
+    target.bankRad = lerp(a.bankRad, b.bankRad, t);
+    target.halfWidth = lerp(a.halfWidth, b.halfWidth, t);
+    target.shoulderWidth = lerp(a.shoulderWidth, b.shoulderWidth, t);
+    target.isFlyover = a.isFlyover || b.isFlyover;
+    target.isExpansionJoint = a.isExpansionJoint;
+    target.zone = a.zone;
+    return target;
   }
 
   getRoadFloorY(s: number): number {
-    return this.getSample(s).position.y;
+    const clampedS = clamp(s, 0, this.totalLength);
+    const fIdx = clampedS / LUT_STEP_M;
+    const idx = Math.floor(fIdx);
+    const nextIdx = Math.min(this.samples.length - 1, idx + 1);
+    const a = this.samples[Math.min(idx, this.samples.length - 1)];
+    const b = this.samples[nextIdx];
+    return lerp(a.position.y, b.position.y, fIdx - idx);
   }
 
   getAllSamples(): readonly SplineSample[] {
@@ -197,8 +220,8 @@ export class SplineTrack {
       .addScaledVector(sample.up, heightOffset);
   }
 
-  evaluateSurface(s: number, d: number): RoadSurface {
-    const sample = this.getSample(s);
+  evaluateSurface(s: number, d: number, sampleOverride?: SplineSample): RoadSurface {
+    const sample = sampleOverride ?? this.getSample(s);
     const absD = Math.abs(d);
     if (absD > sample.halfWidth) return 'shoulder';
     if (absD >= sample.halfWidth - 0.62) return 'kerb';

@@ -157,7 +157,6 @@ function createWheelAssembly(
   caliperHex: number,
   rimStyle: RimStyle,
   alloyMat: THREE.MeshStandardMaterial,
-  barrelMat: THREE.MeshStandardMaterial,
   tireMat: THREE.MeshStandardMaterial,
   isLeftSide: boolean
 ): { pivot: THREE.Group; spinGroup: THREE.Group; discMat: THREE.MeshStandardMaterial } {
@@ -165,15 +164,15 @@ function createWheelAssembly(
   const spinGroup = new THREE.Group();
   const outSign = isLeftSide ? -1 : 1;
 
-  // Hollow sculpted tire with rounded sidewalls
-  const tire = new THREE.Mesh(createHollowTireGeometry(radius, width), tireMat);
-  tire.castShadow = true;
-  spinGroup.add(tire);
-
-  // Recessed metallic inner barrel so car body never shows through wheel openings
+  // Hollow tire + recessed dark inner barrel merged into one draw call.
   const barrelGeo = new THREE.CylinderGeometry(radius * 0.675, radius * 0.675, width * 0.78, 22, 1, true);
   barrelGeo.rotateZ(Math.PI / 2);
-  spinGroup.add(new THREE.Mesh(barrelGeo, barrelMat));
+  const tireMesh = mergePartGeometries(
+    [createHollowTireGeometry(radius, width), barrelGeo],
+    tireMat,
+    { castShadow: true }
+  );
+  if (tireMesh) spinGroup.add(tireMesh);
 
   // Forged alloy outer lip + selectable spoke geometry merged into 1 draw call
   const rimParts: THREE.BufferGeometry[] = [];
@@ -228,22 +227,21 @@ function createWheelAssembly(
   hubCap.translate(outSign * (width * 0.35), 0, 0);
   rimParts.push(hubCap);
 
+  // Center-lock nut merges into the alloy rim mesh (one fewer draw call per wheel).
+  const lockNutGeo = new THREE.CylinderGeometry(radius * 0.115, radius * 0.115, 0.055, 8);
+  lockNutGeo.rotateZ(Math.PI / 2);
+  lockNutGeo.translate(outSign * (width * 0.39), 0, 0);
+  rimParts.push(lockNutGeo);
+
   const rimMesh = mergePartGeometries(rimParts, alloyMat);
   if (rimMesh) spinGroup.add(rimMesh);
 
-  // Center-lock nut + visible brake caliper sharing caliper material
+  // Visible brake caliper (disc stays independent for brake-glow animation).
   const caliperMat = new THREE.MeshStandardMaterial({
     color: caliperHex,
     roughness: 0.26,
     metalness: 0.58,
   });
-  const lockNut = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.115, radius * 0.115, 0.055, 8),
-    caliperMat
-  );
-  lockNut.rotation.z = Math.PI / 2;
-  lockNut.position.x = outSign * (width * 0.39);
-  spinGroup.add(lockNut);
 
   const discMat = new THREE.MeshStandardMaterial({
     color: 0x454952,
@@ -585,18 +583,18 @@ export function buildSupercar(
     side: THREE.DoubleSide,
   });
 
-  const nitroFlames: THREE.Mesh[] = [];
+  const innerFlameParts: THREE.BufferGeometry[] = [];
+  const outerFlameParts: THREE.BufferGeometry[] = [];
   const addNitroJet = (x: number, y: number, zTip: number, scale = 1): void => {
-    const inner = new THREE.Mesh(new THREE.ConeGeometry(0.052 * scale, 0.88 * scale, 10, 1, true), innerFlameMat);
-    inner.rotation.x = Math.PI / 2;
-    inner.position.set(x, y, zTip + 0.42 * scale);
+    const innerGeo = new THREE.ConeGeometry(0.052 * scale, 0.88 * scale, 10, 1, true);
+    innerGeo.rotateX(Math.PI / 2);
+    innerGeo.translate(x, y, zTip + 0.42 * scale);
+    innerFlameParts.push(innerGeo);
 
-    const outer = new THREE.Mesh(new THREE.ConeGeometry(0.115 * scale, 1.32 * scale, 12, 1, true), outerFlameMat);
-    outer.rotation.x = Math.PI / 2;
-    outer.position.set(x, y, zTip + 0.64 * scale);
-
-    exteriorGroup.add(inner, outer);
-    nitroFlames.push(inner, outer);
+    const outerGeo = new THREE.ConeGeometry(0.115 * scale, 1.32 * scale, 12, 1, true);
+    outerGeo.rotateX(Math.PI / 2);
+    outerGeo.translate(x, y, zTip + 0.64 * scale);
+    outerFlameParts.push(outerGeo);
   };
 
   if (spec.hasExhaust) {
@@ -623,6 +621,21 @@ export function buildSupercar(
       darkParts.push(boxGeoAt(0.24, 0.09, 0.1, x, 0.38, rearZ + 0.06));
       addNitroJet(x, 0.38, rearZ + 0.12, 1.15);
     }
+  }
+
+  // All exhaust jets collapse into 2 layer meshes (hidden entirely when nitro/backfire is idle).
+  const nitroFlames: THREE.Mesh[] = [];
+  const innerFlameMesh = mergePartGeometries(innerFlameParts, innerFlameMat, { keepUvs: true });
+  const outerFlameMesh = mergePartGeometries(outerFlameParts, outerFlameMat, { keepUvs: true });
+  if (innerFlameMesh) {
+    innerFlameMesh.visible = false;
+    exteriorGroup.add(innerFlameMesh);
+    nitroFlames.push(innerFlameMesh);
+  }
+  if (outerFlameMesh) {
+    outerFlameMesh.visible = false;
+    exteriorGroup.add(outerFlameMesh);
+    nitroFlames.push(outerFlameMesh);
   }
 
   // Razor-slim recessed LED headlight blades flush with front nose slope (no pop-up pads)
@@ -692,23 +705,24 @@ export function buildSupercar(
     const pylonH = Math.max(0.18, wingY - deckBaseY + 0.04);
 
     activeWing.position.set(0, wingY, wingZ);
-    const blade = new THREE.Mesh(
-      new THREE.BoxGeometry(wingWidth, 0.046, style === 'chilikaTrack' ? 0.4 : 0.34),
-      carbonMat
-    );
-    blade.castShadow = true;
-    activeWing.add(blade);
-
+    // Blade + both pylons share carbonMat; both endplates share accentMat -> 2 calls total.
+    const wingCarbonParts: THREE.BufferGeometry[] = [
+      boxGeoAt(wingWidth, 0.046, style === 'chilikaTrack' ? 0.4 : 0.34, 0, 0, 0),
+    ];
+    const wingAccentParts: THREE.BufferGeometry[] = [];
     for (const side of [-1, 1]) {
-      const endplate = new THREE.Mesh(
-        new THREE.BoxGeometry(0.036, style === 'chilikaTrack' ? 0.28 : 0.2, 0.44),
-        accentMat
+      wingAccentParts.push(
+        boxGeoAt(0.036, style === 'chilikaTrack' ? 0.28 : 0.2, 0.44, side * (wingWidth * 0.5), 0.02, 0.02)
       );
-      endplate.position.set(side * (wingWidth * 0.5), 0.02, 0.02);
-      const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.046, pylonH, 0.14), carbonMat);
-      pylon.position.set(side * 0.42, -pylonH * 0.5, -0.04);
-      activeWing.add(endplate, pylon);
+      wingCarbonParts.push(boxGeoAt(0.046, pylonH, 0.14, side * 0.42, -pylonH * 0.5, -0.04));
     }
+    const wingCarbon = mergePartGeometries(wingCarbonParts, carbonMat, {
+      keepUvs: true,
+      castShadow: true,
+    });
+    const wingAccent = mergePartGeometries(wingAccentParts, accentMat);
+    if (wingCarbon) activeWing.add(wingCarbon);
+    if (wingAccent) activeWing.add(wingAccent);
     bodyPivot.add(activeWing);
   } else {
     const ducktail = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.15, 0.24), carbonMat);
@@ -729,12 +743,15 @@ export function buildSupercar(
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
   });
+  const poolParts: THREE.BufferGeometry[] = [];
   for (const side of [-1, 1]) {
-    const lightPool = new THREE.Mesh(new THREE.PlaneGeometry(2.35, 11.2), poolMat);
-    lightPool.rotation.x = -Math.PI / 2;
-    lightPool.position.set(side * 0.72, 0.055, -7.8);
-    root.add(lightPool);
+    const poolGeo = new THREE.PlaneGeometry(2.35, 11.2);
+    poolGeo.rotateX(-Math.PI / 2);
+    poolGeo.translate(side * 0.72, 0.055, -7.8);
+    poolParts.push(poolGeo);
   }
+  const lightPools = mergePartGeometries(poolParts, poolMat, { keepUvs: true });
+  if (lightPools) root.add(lightPools);
 
   // Soft dark contact ground shadow plane
   const contactCanvas = document.createElement('canvas');
@@ -796,12 +813,6 @@ export function buildSupercar(
 
   // Four hollow-tire wheel assemblies tucked cleanly under circular wheel-arch cutouts
   const alloyMat = new THREE.MeshStandardMaterial({ color: 0xd0d8e6, roughness: 0.2, metalness: 0.92 });
-  const barrelMat = new THREE.MeshStandardMaterial({
-    color: 0x1a1e26,
-    roughness: 0.35,
-    metalness: 0.85,
-    side: THREE.DoubleSide,
-  });
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.86, metalness: 0.04 });
 
   const frontWheelPivots: THREE.Group[] = [];
@@ -827,7 +838,6 @@ export function buildSupercar(
       customization.caliperHex,
       customization.rimStyle,
       alloyMat,
-      barrelMat,
       tireMat,
       w.isLeft
     );
@@ -901,31 +911,30 @@ export function buildSupercar(
         outerFlameMat.color.setHex(spec.isElectric ? 0x2de2ff : 0x38b6ff);
         innerFlameMat.opacity = 0.94 * flicker;
         outerFlameMat.opacity = 0.62 * flicker;
-        for (const f of nitroFlames) {
-          f.scale.set(1.0 + flicker * 0.14, 0.85 + flicker * 0.7, 1.0 + flicker * 0.14);
-        }
+        for (const f of nitroFlames) f.visible = true;
       } else if (isShiftPop) {
         // Quick orange-amber exhaust backfire flash during ICE gear shifts
         innerFlameMat.color.setHex(0xfff0b0);
         outerFlameMat.color.setHex(0xff7722);
         innerFlameMat.opacity = 0.92;
         outerFlameMat.opacity = 0.68;
-        for (const f of nitroFlames) {
-          f.scale.set(0.85, 0.56, 0.85);
-        }
+        for (const f of nitroFlames) f.visible = true;
       } else {
         innerFlameMat.opacity = 0;
         outerFlameMat.opacity = 0;
+        for (const f of nitroFlames) f.visible = false;
       }
 
-      cockpit.update(
-        state.steerAngle,
-        Math.max(0, state.vLong * 3.6),
-        state.rpm / Math.max(1, spec.redlineRpm),
-        state.gear,
-        state.nitro,
-        nowMs
-      );
+      if (isCockpitView) {
+        cockpit.update(
+          state.steerAngle,
+          Math.max(0, state.vLong * 3.6),
+          state.rpm / Math.max(1, spec.redlineRpm),
+          state.gear,
+          state.nitro,
+          nowMs
+        );
+      }
     },
     dispose() {
       cockpit.dispose();

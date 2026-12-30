@@ -47,19 +47,30 @@ export class ParticlePool {
   private readonly alphas: Float32Array;
   private readonly colors: Float32Array;
   private readonly puffTex: THREE.CanvasTexture;
+  private readonly positionAttr: THREE.BufferAttribute;
+  private readonly sizeAttr: THREE.BufferAttribute;
+  private readonly alphaAttr: THREE.BufferAttribute;
+  private readonly colorAttr: THREE.BufferAttribute;
   private cursor = 0;
+  private activeCount: number;
 
   constructor(maxCount: number) {
-    this.positions = new Float32Array(maxCount * 3);
-    this.sizes = new Float32Array(maxCount);
-    this.alphas = new Float32Array(maxCount);
-    this.colors = new Float32Array(maxCount * 3);
+    const capacity = Math.max(1, Math.floor(maxCount));
+    this.positions = new Float32Array(capacity * 3);
+    this.sizes = new Float32Array(capacity);
+    this.alphas = new Float32Array(capacity);
+    this.colors = new Float32Array(capacity * 3);
+    this.activeCount = capacity;
 
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
-    geo.setAttribute('aSize', new THREE.BufferAttribute(this.sizes, 1));
-    geo.setAttribute('aAlpha', new THREE.BufferAttribute(this.alphas, 1));
-    geo.setAttribute('aColor', new THREE.BufferAttribute(this.colors, 3));
+    this.positionAttr = new THREE.BufferAttribute(this.positions, 3);
+    this.sizeAttr = new THREE.BufferAttribute(this.sizes, 1);
+    this.alphaAttr = new THREE.BufferAttribute(this.alphas, 1);
+    this.colorAttr = new THREE.BufferAttribute(this.colors, 3);
+    geo.setAttribute('position', this.positionAttr);
+    geo.setAttribute('aSize', this.sizeAttr);
+    geo.setAttribute('aAlpha', this.alphaAttr);
+    geo.setAttribute('aColor', this.colorAttr);
 
     this.puffTex = createSoftPuffTexture();
     const mat = new THREE.ShaderMaterial({
@@ -72,8 +83,9 @@ export class ParticlePool {
 
     this.mesh = new THREE.Points(geo, mat);
     this.mesh.frustumCulled = false;
+    geo.setDrawRange(0, capacity);
 
-    for (let i = 0; i < maxCount; i++) {
+    for (let i = 0; i < capacity; i++) {
       this.slots.push({
         active: false,
         age: 0,
@@ -86,9 +98,43 @@ export class ParticlePool {
     }
   }
 
+  get capacity(): number {
+    return this.slots.length;
+  }
+
+  get activeBudget(): number {
+    return this.activeCount;
+  }
+
+  /** Retunes the active particle budget without reallocating buffers or draw calls. */
+  setActiveCount(count: number): void {
+    const next = Math.max(1, Math.min(this.slots.length, Math.floor(count)));
+    if (next === this.activeCount) return;
+    let changed = false;
+    for (let i = next; i < this.slots.length; i++) {
+      const slot = this.slots[i];
+      if (slot.active) {
+        slot.active = false;
+        changed = true;
+      }
+      if (this.alphas[i] !== 0 || this.sizes[i] !== 0) {
+        this.alphas[i] = 0;
+        this.sizes[i] = 0;
+        changed = true;
+      }
+    }
+    this.activeCount = next;
+    this.mesh.geometry.setDrawRange(0, next);
+    if (this.cursor >= next) this.cursor = 0;
+    if (changed) {
+      this.alphaAttr.needsUpdate = true;
+      this.sizeAttr.needsUpdate = true;
+    }
+  }
+
   emit(position: THREE.Vector3, velocity: THREE.Vector3, colorHex: number, scale = 1.0, maxAge = 0.65): void {
     const idx = this.cursor;
-    this.cursor = (this.cursor + 1) % this.slots.length;
+    this.cursor = (this.cursor + 1) % this.activeCount;
     const slot = this.slots[idx];
     slot.active = true;
     slot.age = 0;
@@ -102,12 +148,12 @@ export class ParticlePool {
     this.colors[ci] = slot.baseColor.r;
     this.colors[ci + 1] = slot.baseColor.g;
     this.colors[ci + 2] = slot.baseColor.b;
-    (this.mesh.geometry.getAttribute('aColor') as THREE.BufferAttribute).needsUpdate = true;
+    this.colorAttr.needsUpdate = true;
   }
 
   update(dt: number): void {
     let anyChanged = false;
-    for (let i = 0; i < this.slots.length; i++) {
+    for (let i = 0; i < this.activeCount; i++) {
       const slot = this.slots[i];
       if (!slot.active) continue;
       anyChanged = true;
@@ -129,9 +175,9 @@ export class ParticlePool {
       this.alphas[i] = Math.sin(Math.min(1, t * 4.5) * Math.PI * 0.5) * (1 - t) * 0.44;
     }
     if (anyChanged) {
-      (this.mesh.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-      (this.mesh.geometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
-      (this.mesh.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+      this.positionAttr.needsUpdate = true;
+      this.sizeAttr.needsUpdate = true;
+      this.alphaAttr.needsUpdate = true;
     }
   }
 
