@@ -1,64 +1,248 @@
-# KALINGA APEX: Odisha Grand Tour
+<div align="center">
+  <img src="docs/readme/hero.svg" alt="Kalinga Apex — Odisha Grand Tour" width="100%" />
+</div>
 
-A flagship mobile-first 3D racing game celebrating the highways and coastlines of Odisha — built with **TypeScript (strict)**, **Three.js**, and **Vite**, and structured to be packaged cleanly as a Capacitor Android APK via GitHub Actions.
+<div align="center">
+  <a href="#modes"><img src="https://img.shields.io/badge/5_MODES-FF9C2A?style=for-the-badge&labelColor=0B0F18" alt="5 Modes" /></a>
+  <a href="#garage"><img src="https://img.shields.io/badge/6_CARS-2DE2FF?style=for-the-badge&labelColor=0B0F18" alt="6 Cars" /></a>
+  <a href="#routes"><img src="https://img.shields.io/badge/6_ROADS-FFB454?style=for-the-badge&labelColor=0B0F18" alt="6 Roads" /></a>
+  <a href="#controls"><img src="https://img.shields.io/badge/CONTROLS-7C5CFF?style=for-the-badge&labelColor=0B0F18" alt="Controls" /></a>
+  <a href="#run"><img src="https://img.shields.io/badge/RUN_IT-2FE085?style=for-the-badge&labelColor=0B0F18" alt="Run it" /></a>
+  <a href="#android"><img src="https://img.shields.io/badge/ANDROID_APK-3DDC84?style=for-the-badge&labelColor=0B0F18" alt="Android APK" /></a>
+  <a href="#docs"><img src="https://img.shields.io/badge/DOCS-8B9BB4?style=for-the-badge&labelColor=0B0F18" alt="Docs" /></a>
+</div>
 
-**Developed by:** **Anil Pradhan** — Software Engineer
+<br/>
 
----
+| 🛣️ **6 ROADS** | 🚗 **6 CARS** | 🎮 **5 MODES** | 📏 **11.39 KM** |
+|:---:|:---:|:---:|:---:|
+| One connected tour | One wild garage | One more run | Raceable Grand Tour |
 
-## Key Features
-- **2-Stage Branded Launch Splash:** Opens with an animated Konark-inspired Kalinga Apex emblem, crossfades to the developer spotlight card featuring Anil Pradhan (`public/Anil_Profile.jpeg`), and transitions seamlessly to the live 3D Title screen (tap/click/Space to skip, or tap **`by Anil Pradhan`** on the Title screen to replay anytime).
-- **6-Zone Connected Odisha Grand Map (~11.48 km, zero loading screens):**
-  1. **Berhampur NH-16** — warm dusk expressway, Silk City overhead gantries, flyover corridor
-  2. **Gopalpur-on-Sea Beach** — golden sunset coast, Bay of Bengal surf, rotating lighthouse beam
-  3. **Chilika Lakefront** — pink-violet horizon, Eastern Ghats foothills, brackish lagoon, *nauka* boats, gliding birds
-  4. **Bhubaneswar Night Circuit** — neon urban elevated highway, wet specular asphalt, grounded **Dhauli Shanti Stupa** (flat-topped hill, 4 Buddha niches, 5 *chhatri* discs, 18-step staircase, 8 guarding lions)
-  5. **Puri–Konark Marine Drive** — starry casuarina corridor, 16-spoke Konark Sun Wheel checkpoint arches
-  6. **Hirakud Dam Finale** — electric-blue misty dawn deck, calm reservoir, foaming spillway spray, expansion-joint audio bumps
-- **6 Sculpted Supercars & Live 3D Garage:** *Konark V12*, *SilkCity GT-R*, *Gopalpur Spyder* (open-top), *Chilika RS*, *BayStorm Hybrid*, and *Utkal Apex EV* — each with distinct extruded bodywork, RHD cockpit + live digital dash, active airbrake wing, glowing carbon-ceramic discs, customization (paint/finish/calipers/rims/stripe/underglow), and 6×5 performance upgrades saved in `localStorage`.
-- **5 Game Modes:** Grand Tour, Zone Quick Race, Time Trial (with Bronze/Silver/Gold medals & cyan Ghost replay), Drift Attack, and Endless Highway Cut-Up.
-- **On-Foot Explorer Mode:** Slow down below 42 km/h and press **`F`** (or tap **`EXIT`**) to step out onto the road, beach, or hill — **drag/swipe directly on the screen** (mouse or mobile touch) to orbit 360° and tilt up/down, or use `Q`/`E`.
-- **6 Racing Cameras + Look-Back:** Chase Near, Chase Far, Hood, Bumper, Cockpit (RHD), and Orbit Cam (`C`), plus instant Rear View (`B` / `REAR`), dynamic FOV, acceleration pullback, brake dive, and corner roll banking.
-- **Dual-Mode Hybrid Racing Audio:** 6 distinct engine profiles synthesized with firing-order harmonics, combustion jitter, turbo spool/BOV, exhaust pops, surface-mapped tire screech, wind, Doppler pass-bys, zone ambience beds, and cabin vs chase spatial mix — plus optional CC0 real loop loading via `public/audio/manifest.json`.
-- **Odisha Left-Hand Traffic & AI Rivals:** Pooled yellow-black/EV auto-rickshaws, CRUT-style urban buses, cargo trucks, sedans, and 5 competitive AI supercar rivals with slipstream drafting and near-miss combos.
+## 📸 Take a Look
 
----
+| 🏁 Title | 🗺️ Modes & Map | 🔧 Garage |
+|:---:|:---:|:---:|
+| ![Title screen](docs/readme/screen-title.jpg) | ![Modes and Odisha map](docs/readme/screen-map.jpg) | ![3D garage](docs/readme/screen-garage.jpg) |
 
-## Controls
-- **Mobile Landscape:**
-  - 3 selectable layouts in Settings: **Touch Buttons** (`◀` `▶` + `BRK` `DRF` `NOS` `GAS`), **Virtual Wheel**, and **Tilt / Gyroscope** (with `ZERO` calibration and permission fallback notice).
-  - **On-foot mode:** Reuse `GAS`/`BRK`/`◀`/`▶` to walk, `DRF` to sprint, and **swipe/drag anywhere on the 3D scene** to rotate & tilt the camera.
-- **PC Keyboard:** `WASD` / `Arrows` Drive · `Shift` Drift/Sprint · `Space` Nitro · `C` Cycle Camera · `B` Rear View · `Q`/`E` Manual Gear (or Look on foot) · `F` Exit/Enter Car · `P`/`Esc` Pause · `R` Restart.
+<a name="modes"></a>
 
----
+## 🎮 Pick a Mode
 
-## Local Development
+| Mode | You do | Vibe |
+|:---|:---|:---|
+| 🏁 **Grand Tour** | Race all 6 roads vs 5 rivals + traffic | The full Odisha run |
+| ⚡ **Quick Race** | One road. Five rivals. Traffic on. | Instant rematch |
+| ⏱️ **Time Trial** | Chase Bronze, Silver, Gold — and your cyan ghost | Beat your best |
+| 🌪️ **Drift Attack** | Chain slides before the timer runs out | Big multipliers |
+| ♾️ **Endless Highway** | Dodge traffic forever and chase a high score | Just one more run |
+
+<details>
+<summary><b>🤔 Which mode is for me? (tap to open)</b></summary>
+
+<br/>
+
+- **First time here?** → **Grand Tour**
+- **Short break?** → **Quick Race**
+- **Solo focus?** → **Time Trial**
+- **Show off?** → **Drift Attack**
+- **Can't stop?** → **Endless Highway**
+
+</details>
+
+<a name="garage"></a>
+
+## 🚗 Pick Your Ride
+
+| Car | Feel | Top Speed | Unlock |
+|:---|:---|:---:|:---:|
+| 🔴 **Konark V12** | Flagship wedge. Loud, sharp, quick. | `356 km/h` | Free |
+| 🔵 **SilkCity GT-R** | Widebody coupe. Twin-turbo punch. | `332 km/h` | Free |
+| 🟠 **Gopalpur Spyder** | Open-top coastal exotic. | `348 km/h` | `65K CR` |
+| 🟢 **Chilika RS** | Light track weapon. Razor sharp. | `340 km/h` | `85K CR` |
+| ⚪ **BayStorm Hybrid** | Hybrid hypercar. Fastest of the pack. | `392 km/h` | `130K CR` |
+| ⚫ **Utkal Apex EV** | Stealth electric. Silent violence. | `382 km/h` | `160K CR` |
+
+<details>
+<summary><b>🎨 Make it yours (tap to open)</b></summary>
+
+<br/>
+
+- 🖱️ **Spin the car** — drag to rotate, scroll or pinch to zoom
+- 🎨 **Paint** — 8 colors
+- ✨ **Finish** — gloss · satin · matte
+- ⚙️ **Rims** — 10-spoke · Y-mesh · aero
+- 🛑 **Calipers** — 6 colors
+- ⚡ **Extras** — stripes · underglow
+- 📈 **Upgrades** — 6 parts × 5 levels
+- 💾 **Saved automatically**
+
+</details>
+
+<a name="routes"></a>
+
+## 🛣️ Pick Your Road
+
+<details open>
+<summary><b>01 · Berhampur NH-16</b> — warm late afternoon · Silk City flyovers</summary>
+<br/>
+<img src="docs/readme/zone-berhampur.jpg" alt="Berhampur NH-16" width="100%" loading="lazy" />
+<br/><br/>
+
+| Light | Look for |
+|:---|:---|
+| Warm late afternoon | NH-16 gantries · flyovers · Silk City streets |
+
+</details>
+
+<details>
+<summary><b>02 · Gopalpur-on-Sea</b> — golden hour · lighthouse + surf</summary>
+<br/>
+<img src="docs/readme/zone-gopalpur.jpg" alt="Gopalpur-on-Sea" width="100%" loading="lazy" />
+<br/><br/>
+
+| Light | Look for |
+|:---|:---|
+| Golden hour | Rotating lighthouse beam · Bay of Bengal surf · casuarina grove |
+
+</details>
+
+<details>
+<summary><b>03 · Chilika Lakefront</b> — coastal afternoon · lagoon + boats</summary>
+<br/>
+<img src="docs/readme/zone-chilika.jpg" alt="Chilika Lakefront" width="100%" loading="lazy" />
+<br/><br/>
+
+| Light | Look for |
+|:---|:---|
+| Coastal afternoon | Brackish lagoon · nauka boats · gliding birds · Eastern Ghats foothills |
+
+</details>
+
+<details>
+<summary><b>04 · Bhubaneswar City</b> — blue hour · Dhauli Stupa + flyovers</summary>
+<br/>
+<img src="docs/readme/zone-bhubaneswar.jpg" alt="Bhubaneswar City Circuit" width="100%" loading="lazy" />
+<br/><br/>
+
+| Light | Look for |
+|:---|:---|
+| Blue hour | Dhauli Shanti Stupa · city skyline · elevated highway |
+
+</details>
+
+<details>
+<summary><b>05 · Puri–Konark Marine Drive</b> — moonlit night · Konark wheels + stars</summary>
+<br/>
+<img src="docs/readme/zone-puriKonark.jpg" alt="Puri–Konark Marine Drive" width="100%" loading="lazy" />
+<br/><br/>
+
+| Light | Look for |
+|:---|:---|
+| Clear moonlit night | 16-spoke Konark Sun Wheel arches · casuarina corridor · starry coast |
+
+</details>
+
+<details>
+<summary><b>06 · Hirakud Dam Crest</b> — misty morning · reservoir + spillway</summary>
+<br/>
+<img src="docs/readme/zone-hirakud.jpg" alt="Hirakud Dam Crest" width="100%" loading="lazy" />
+<br/><br/>
+
+| Light | Look for |
+|:---|:---|
+| Misty morning | Calm reservoir · roaring spillway · misty dam deck |
+
+</details>
+
+<a name="controls"></a>
+
+## 🎮 Controls
+
+<details open>
+<summary><b>💻 Keyboard</b></summary>
+<br/>
+
+| Action | Keys |
+|:---|:---|
+| 🏎️ Drive | <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> / <kbd>Arrows</kbd> |
+| 💨 Drift / Sprint | <kbd>Shift</kbd> |
+| 🔥 Nitro | <kbd>Space</kbd> |
+| 📷 Cycle camera | <kbd>C</kbd> |
+| 👀 Rear view | <kbd>B</kbd> |
+| ⚙️ Manual gear | <kbd>Q</kbd> / <kbd>E</kbd> |
+| 🚶 Exit / enter car | <kbd>F</kbd> |
+| ⏸️ Pause | <kbd>P</kbd> / <kbd>Esc</kbd> |
+| 🔄 Restart | <kbd>R</kbd> |
+
+</details>
+
+<details>
+<summary><b>📱 Touch & Tilt</b></summary>
+<br/>
+
+| Pick your style | How |
+|:---|:---|
+| 🔘 **Touch Buttons** | `◀` `▶` + `BRK` `DRF` `NOS` `GAS` |
+| 🎡 **Virtual Wheel** | Steer with the on-screen wheel |
+| 📐 **Tilt** | Tilt your phone · `ZERO` to reset |
+| 📺 **Screen** | Landscape only |
+
+</details>
+
+<details>
+<summary><b>🚶 On-Foot Mode</b></summary>
+<br/>
+
+| Action | Control |
+|:---|:---|
+| Step out / back in | Slow under `42 km/h` → <kbd>F</kbd> or `EXIT` |
+| Walk / sprint | Drive keys + <kbd>Shift</kbd> · mobile `GAS` `BRK` `◀` `▶` `DRF` |
+| Look around | Drag the scene — mouse or touch |
+
+</details>
+
+<a name="run"></a>
+
+## 🚀 Run It
+
+**1 · Install**
 ```bash
 npm install
+```
+
+**2 · Start**
+```bash
 npm run dev
 ```
 
-### Production Build & Typecheck
-```bash
-npm run build
-npm run preview
-```
-Outputs to `dist/` with `base: './'` and a split `three-vendor` chunk.
+**3 · Open** `http://localhost:5173`
 
-### Verified Toolchain
-- `three`: `0.188.0` (`@types/three`: `0.188.0`)
-- `vite`: `8.4.6`
-- `typescript`: `7.1.2`
+<details>
+<summary><b>🧰 More commands (tap to open)</b></summary>
+<br/>
 
----
+| Do this | Command |
+|:---|:---|
+| Build | `npm run build` |
+| Preview the build | `npm run preview` |
+| Run tests | `npm test` |
 
-## Capacitor Android Packaging (GitHub Actions Cloud Build)
-This repo includes `capacitor.config.ts`, `scripts/configure-android.mjs`, pre-generated Konark-inspired launcher icons (`resources/android/`), and `.github/workflows/build-android.yml` (`android/` stays excluded via `.gitignore` and is generated fresh in CI).
+</details>
 
-- **Verified Capacitor toolchain:** `@capacitor/core@9.2.1`, `@capacitor/android@9.2.1`, `@capacitor/cli@9.2.1` (Node 24, Java 21, Gradle 9.8.2, `compileSdkVersion = 37`, `minSdkVersion = 26`).
-- Every push to `main` (or manual **Actions → Build Android APK → Run workflow**) builds `dist/`, generates & patches Android (`sensorLandscape`, `#070b14` dark splash/icon background, launcher icons), compiles `app-debug.apk`, and uploads it as the **`Kalinga-Apex-debug-apk`** artifact.
+<a name="android"></a>
 
-### Local Packaging (Optional)
+## 📱 Get the Android App
+
+| Step | Do this |
+|:---:|:---|
+| **1** | Push to `main` — or open **Actions → Build Android APK → Run workflow** |
+| **2** | Download build **`Kalinga-Apex-debug-apk`** |
+| **3** | Install `app-debug.apk` on your Android phone |
+
+<details>
+<summary><b>🛠️ Build the APK on your PC (optional)</b></summary>
+<br/>
+
 ```bash
 npm run build
 npx cap add android
@@ -66,14 +250,26 @@ node scripts/configure-android.mjs
 npx cap sync android
 ```
 
----
+Then build `android/app/build/outputs/apk/debug/app-debug.apk` from Android Studio.
 
-## Architecture & Docs
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — module map, invariants, persistence schema, and Capacitor readiness.
-- [docs/RESEARCH_AND_DESIGN.md](docs/RESEARCH_AND_DESIGN.md) — Odisha geography, road conventions, rendering budget, physics, and audio DSP design.
+</details>
 
----
+<a name="docs"></a>
 
-## Honest Limitations & Notes
-- Audio defaults to the built-in procedural hybrid DSP synthesizer (`public/audio/manifest.json` disabled by default) so offline builds have zero missing-asset errors; real CC0 engine loops can be dropped in later without code changes.
-- Automated verification runs in headless Chromium (Playwright), so subjective real-time listening across all 6 audio profiles, tactile suspension/backfire feel, real gyroscope tilt steering, and physical mid-range Android WebView FPS still require on-device testing after Capacitor packaging.
+## 📚 More
+
+| Card | Inside |
+|:---|:---|
+| [🏗️ Under the Hood](docs/ARCHITECTURE.md) | How the game is built |
+| [🗺️ Roads & Design](docs/RESEARCH_AND_DESIGN.md) | Odisha roads, maps, landmarks, feel |
+| [🔊 Custom Engine Sounds](public/audio/README.md) | Drop in your own engine loops |
+
+<br/>
+
+<div align="center">
+  <img src="public/Anil_Profile.jpeg" alt="Anil Pradhan" width="112" height="112" />
+  <h3>Anil Pradhan</h3>
+  <sub>Software Engineer · Creator of Kalinga Apex</sub>
+  <br/><br/>
+  <sub>Made for the roads of Odisha 🧡</sub>
+</div>
