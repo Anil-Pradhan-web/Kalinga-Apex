@@ -267,7 +267,6 @@ Then build `android/app/build/outputs/apk/debug/app-debug.apk` from Android Stud
 <br/>
 
 <div align="center">
-  <img src="public/Anil_Profile.jpeg" alt="Anil Pradhan" width="112" height="112" />
   <h3>Anil Pradhan</h3>
   <sub>Software Engineer · Creator of Kalinga Apex</sub>
   <br/><br/>
